@@ -1,10 +1,12 @@
-import { scaleLinear } from 'd3-scale'
+import { scaleBand, scaleLinear } from 'd3-scale'
 import { describe, expect, it } from 'vitest'
+import { barY } from './bar'
 import { lineY } from './line'
+import { number } from './markup-internal'
 import { createChartScene, defineChart } from './scene'
 import { renderChartSvg } from './svg'
 import { withSvgRenderChildren } from './svg-render-context-internal'
-import type { ChartScene } from './types'
+import type { ChartScene, SceneNode, SceneRect } from './types'
 
 describe('SVG scene renderer', () => {
   it('replaces XML-invalid characters while escaping markup', () => {
@@ -161,7 +163,7 @@ describe('SVG scene renderer', () => {
     expect(svg).not.toContain('data-ts-key="original"')
   })
 
-  it('renders selective radii as a path and preserves numeric rect radii', () => {
+  it('renders selective radii as a path and clamps numeric rect radii like Canvas', () => {
     const svg = renderChartSvg(
       {
         ...testScene(),
@@ -185,6 +187,42 @@ describe('SVG scene renderer', () => {
             height: 20,
             radius: 6,
           },
+          {
+            kind: 'rect',
+            key: 'narrow',
+            x: 90,
+            y: 10,
+            width: 4,
+            height: 20,
+            radius: 6,
+          },
+          {
+            kind: 'rect',
+            key: 'short',
+            x: 100,
+            y: 10,
+            width: 20,
+            height: 4,
+            radius: 6,
+          },
+          {
+            kind: 'rect',
+            key: 'zero-width',
+            x: 125,
+            y: 10,
+            width: 0,
+            height: 20,
+            radius: 6,
+          },
+          {
+            kind: 'rect',
+            key: 'negative-radius',
+            x: 130,
+            y: 10,
+            width: 20,
+            height: 20,
+            radius: -4,
+          },
         ],
       },
       { ariaLabel: 'Rounded rectangles' },
@@ -196,6 +234,58 @@ describe('SVG scene renderer', () => {
     expect(svg).toContain(
       '<rect data-ts-key="legacy" x="60" y="10" width="20" height="20" rx="6"/>',
     )
+    // Canvas draws one circular radius; SVG must not stretch it per axis.
+    expect(svg).toContain(
+      '<rect data-ts-key="narrow" x="90" y="10" width="4" height="20" rx="2"/>',
+    )
+    expect(svg).toContain(
+      '<rect data-ts-key="short" x="100" y="10" width="20" height="4" rx="2"/>',
+    )
+    expect(svg).toContain(
+      '<rect data-ts-key="zero-width" x="125" y="10" width="0" height="20" rx="0"/>',
+    )
+    expect(svg).toContain(
+      '<rect data-ts-key="negative-radius" x="130" y="10" width="20" height="20" rx="0"/>',
+    )
+  })
+
+  it('keeps scalar radius circular on narrow bars in rendered SVG', () => {
+    const scene = createChartScene(
+      defineChart({
+        marks: [barY([{ k: 'a', v: 90 }], { x: 'k', y: 'v', radius: 8 })],
+        scales: {
+          x: {
+            scale: scaleBand<string>().domain(['a', 'b']).padding(0.8),
+          },
+          y: { scale: scaleLinear().domain([0, 100]) },
+        },
+      }),
+      { width: 120, height: 240 },
+    )
+    const findBarRect = (
+      nodes: readonly SceneNode[],
+    ): SceneRect | undefined => {
+      for (const node of nodes) {
+        if (node.kind === 'rect' && node.key.startsWith('bar-y-0:')) return node
+        if (node.kind === 'group') {
+          const nested = findBarRect(node.children)
+          if (nested) return nested
+        }
+      }
+      return undefined
+    }
+    const rect = findBarRect(scene.nodes)
+    expect(rect?.kind).toBe('rect')
+    if (rect?.kind !== 'rect') throw new Error('Expected bar rect node')
+
+    const expectedRx = Math.min(8, rect.width / 2, rect.height / 2)
+    expect(expectedRx).toBeLessThan(8)
+    expect(expectedRx).toBe(rect.width / 2)
+
+    const svg = renderChartSvg(scene, { ariaLabel: 'Narrow bars' })
+    const match = svg.match(/<rect data-ts-key="bar-y-0:[^"]*"[^>]*>/)
+    expect(match?.[0]).toContain(`rx="${number(expectedRx)}"`)
+    expect(match?.[0]).not.toContain('ry=')
   })
 
   it('preserves the untyped linear gradient markup', () => {
