@@ -48,7 +48,7 @@ export const focusGrid: UniversalGridFocusStrategy = {
   group: (_points, context) => [context.point],
   navigation: (points) => buildGrid(points).rows.flatMap((row) => row.cells),
   step(points, context) {
-    const { point, key, modifier } = context
+    const { point, direction } = context
     const grid = buildGrid(points)
     const first = grid.rows[0]?.cells[0]
     const lastRow = grid.rows[grid.rows.length - 1]
@@ -57,28 +57,30 @@ export const focusGrid: UniversalGridFocusStrategy = {
     // Without a focused cell, or when that cell is gone, start from the edge
     // that linear navigation would use.
     if (!point || !position) {
-      return key === 'End' ? last : isGridKey(key) ? first : undefined
+      return direction === 'rowEnd' || direction === 'last' ? last : first
     }
     const { row, column, index } = position
     const cells = grid.rows[row]?.cells ?? []
     // Data updates can replace the focused point in place, so an edge keeps
     // focus on the cell's live point.
     const current = cells[index]
-    switch (key) {
-      case 'ArrowRight':
+    switch (direction) {
+      case 'right':
         return cells[index + 1] ?? current
-      case 'ArrowLeft':
+      case 'left':
         return cells[index - 1] ?? current
-      case 'ArrowDown':
+      case 'down':
         return verticalNeighbor(grid, row, column, 1) ?? current
-      case 'ArrowUp':
+      case 'up':
         return verticalNeighbor(grid, row, column, -1) ?? current
-      case 'Home':
-        return modifier ? first : cells[0]
-      case 'End':
-        return modifier ? last : cells[cells.length - 1]
-      default:
-        return undefined
+      case 'rowStart':
+        return cells[0]
+      case 'rowEnd':
+        return cells[cells.length - 1]
+      case 'first':
+        return first
+      case 'last':
+        return last
     }
   },
 }
@@ -193,17 +195,6 @@ function verticalNeighbor<TPoint>(
     if (candidate && at >= 0) return candidate.cells[at]
   }
   return undefined
-}
-
-function isGridKey(key: string) {
-  return (
-    key === 'ArrowRight' ||
-    key === 'ArrowLeft' ||
-    key === 'ArrowDown' ||
-    key === 'ArrowUp' ||
-    key === 'Home' ||
-    key === 'End'
-  )
 }
 
 interface UniversalGridFocusStrategy {

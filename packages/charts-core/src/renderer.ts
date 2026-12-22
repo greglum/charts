@@ -36,6 +36,7 @@ import type {
   ChartFocusMode,
   ChartFocusSource,
   ChartFocusState,
+  ChartFocusDirection,
   ChartFocusStrategy,
   ChartHostControl,
   ChartPoint,
@@ -916,12 +917,12 @@ export function mountChartRenderer<
       return
     }
     const focus = resolveRendererFocusStrategy(options.definition.focus)
+    const direction =
+      focus?.step && focusDirection(event.key, event.ctrlKey || event.metaKey)
     const point =
-      focus?.step?.(points, {
-        point: focusedPoint,
-        key: event.key,
-        modifier: event.ctrlKey || event.metaKey,
-      }) ??
+      (direction
+        ? focus?.step?.(points, { point: focusedPoint, direction })
+        : undefined) ??
       (focus
         ? chartPointFromNavigationOrder(
             focus.navigation(points),
@@ -1478,6 +1479,28 @@ function cssPixelValue(value: string | undefined) {
 
 function positiveFiniteNumber(value: number) {
   return isPositiveFiniteNumber(value) ? value : undefined
+}
+
+function focusDirection(
+  key: string,
+  modifier: boolean,
+): ChartFocusDirection | undefined {
+  switch (key) {
+    case 'ArrowRight':
+      return 'right'
+    case 'ArrowLeft':
+      return 'left'
+    case 'ArrowUp':
+      return 'up'
+    case 'ArrowDown':
+      return 'down'
+    case 'Home':
+      return modifier ? 'first' : 'rowStart'
+    case 'End':
+      return modifier ? 'last' : 'rowEnd'
+    default:
+      return undefined
+  }
 }
 
 function resolveRendererFocusStrategy<

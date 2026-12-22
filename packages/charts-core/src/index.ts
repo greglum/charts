@@ -363,6 +363,7 @@ export type {
   ChartFocusSource,
   ChartFocusState,
   ChartFocusStepContext,
+  ChartFocusDirection,
   ChartFocusStrategy,
   ChartFreeCursorBinding,
   ChartGradient,

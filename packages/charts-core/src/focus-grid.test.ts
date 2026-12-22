@@ -5,7 +5,7 @@ import { cell } from './rect'
 import { defineChart } from './scene'
 import { bandAxes } from './test-scales'
 import { tooltip } from './tooltip'
-import type { ChartPoint } from './types'
+import type { ChartFocusDirection, ChartPoint } from './types'
 
 // A 3x3 grid with the center cell missing, plus a label point that shares the
 // top-left cell. Rows are y = 0, 10, 20 and columns are x = 0, 10, 20.
@@ -21,65 +21,63 @@ const points: ChartPoint[] = [
   point('c3', 20, 20),
 ]
 
-function step(from: string | null, key: string, modifier = false) {
+function step(from: string | null, direction: ChartFocusDirection) {
   const current = from
     ? (points.find((candidate) => candidate.key === from) ?? null)
     : null
-  return focusGrid.step(points, { point: current, key, modifier })?.key
+  return focusGrid.step(points, { point: current, direction })?.key
 }
 
 describe('grid focus strategy', () => {
   it('moves within rows and columns and skips missing cells', () => {
-    expect(step('a1', 'ArrowRight')).toBe('a2')
-    expect(step('a2', 'ArrowLeft')).toBe('a1')
-    expect(step('a2', 'ArrowDown')).toBe('c2')
-    expect(step('c2', 'ArrowUp')).toBe('a2')
-    expect(step('b1', 'ArrowRight')).toBe('b3')
-    expect(step('b3', 'ArrowLeft')).toBe('b1')
+    expect(step('a1', 'right')).toBe('a2')
+    expect(step('a2', 'left')).toBe('a1')
+    expect(step('a2', 'down')).toBe('c2')
+    expect(step('c2', 'up')).toBe('a2')
+    expect(step('b1', 'right')).toBe('b3')
+    expect(step('b3', 'left')).toBe('b1')
     // A label sharing a cell moves like the cell it labels.
-    expect(step('a1-label', 'ArrowDown')).toBe('b1')
+    expect(step('a1-label', 'down')).toBe('b1')
   })
 
   it('stays on the edge cell and handles row and grid extremes', () => {
-    expect(step('a3', 'ArrowRight')).toBe('a3')
-    expect(step('c1', 'ArrowDown')).toBe('c1')
-    expect(step('b3', 'Home')).toBe('b1')
-    expect(step('b1', 'End')).toBe('b3')
-    expect(step('b3', 'Home', true)).toBe('a1')
-    expect(step('a1', 'End', true)).toBe('c3')
-    expect(step(null, 'ArrowDown')).toBe('a1')
-    expect(step(null, 'End')).toBe('c3')
-    expect(step(null, 'End', true)).toBe('c3')
-    expect(step('a1', 'Enter')).toBeUndefined()
+    expect(step('a3', 'right')).toBe('a3')
+    expect(step('c1', 'down')).toBe('c1')
+    expect(step('b3', 'rowStart')).toBe('b1')
+    expect(step('b1', 'rowEnd')).toBe('b3')
+    expect(step('b3', 'first')).toBe('a1')
+    expect(step('a1', 'last')).toBe('c3')
+    expect(step(null, 'down')).toBe('a1')
+    expect(step(null, 'rowEnd')).toBe('c3')
+    expect(step(null, 'last')).toBe('c3')
   })
 
   it('keeps an edge key on the live cell after its point is replaced', () => {
     // New data puts new points at the same coordinates as the focused one.
     const stale = point('old', 0, 0)
     const edges = [
-      ['ArrowLeft', 0, 0],
-      ['ArrowUp', 0, 0],
-      ['ArrowRight', 20, 20],
-      ['ArrowDown', 20, 20],
+      ['left', 0, 0],
+      ['up', 0, 0],
+      ['right', 20, 20],
+      ['down', 20, 20],
     ] as const
-    for (const [key, x, y] of edges) {
+    for (const [direction, x, y] of edges) {
       const next = focusGrid.step(points, {
         point: { ...stale, x, y },
-        key,
-        modifier: false,
+        direction,
       })
-      expect(next?.key, key).toBe(x === 0 ? 'a1' : 'c3')
+      expect(next?.key, direction).toBe(x === 0 ? 'a1' : 'c3')
     }
   })
 
   it('restarts from the grid edge when the focused cell is gone', () => {
     // b2 shares row b and column 2 with existing cells, but has no cell.
     const stale = point('b2', 10, 10)
-    const move = (key: string) =>
-      focusGrid.step(points, { point: stale, key, modifier: false })?.key
-    expect(move('ArrowRight')).toBe('a1')
-    expect(move('ArrowLeft')).toBe('a1')
-    expect(move('End')).toBe('c3')
+    const move = (direction: ChartFocusDirection) =>
+      focusGrid.step(points, { point: stale, direction })?.key
+    expect(move('right')).toBe('a1')
+    expect(move('left')).toBe('a1')
+    expect(move('rowEnd')).toBe('c3')
   })
 
   it('targets a single-row strip anywhere inside a cell column', () => {

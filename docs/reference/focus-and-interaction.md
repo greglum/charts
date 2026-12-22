@@ -867,11 +867,12 @@ interface ChartFocusStrategy<
 the point restored or reached through keyboard navigation. `navigation`
 returns the ordered keyboard task set.
 
-The optional `step` handles directional keys. `ChartFocusStepContext`
-contains the focused `point` (or `null`), the DOM `key`, and `modifier`, which
-is true when Control or Command is held. Return the next point, or
-`undefined` to use `navigation` order for that key. A strategy
-without `step` keeps linear navigation.
+The optional `step` handles directional moves. `ChartFocusStepContext`
+contains the focused `point` (or `null`) and a `direction`: `right`, `left`,
+`up`, `down`, `rowStart`, `rowEnd`, `first`, or `last`. The DOM host maps the
+arrow keys, `Home`, and `End` to these, using Control or Command for `first`
+and `last`. Return the next point, or `undefined` to use `navigation` order. A
+strategy without `step` keeps linear navigation.
 
 `ChartFocusMode` accepts a `ChartFocusPreset` string or a
 `ChartFocusStrategy`.

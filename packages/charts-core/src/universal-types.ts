@@ -242,6 +242,7 @@ export type {
   ChartExtensionInput,
   ChartFocusMode,
   ChartFocusPreset,
+  ChartFocusDirection,
   ChartFocusResolveContext,
   ChartFocusSource,
   ChartFocusState,

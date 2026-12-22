@@ -2116,7 +2116,7 @@ export interface ChartFocusStrategy<
     points: readonly ChartPoint<TDatum, TXValue, TYValue>[],
   ) => readonly ChartPoint<TDatum, TXValue, TYValue>[]
   /**
-   * Optional directional keyboard step. Return the next point for the key,
+   * Optional directional keyboard step. Return the next point for the direction,
    * or `undefined` to fall back to `navigation` order.
    */
   step?: (
@@ -2125,6 +2125,9 @@ export interface ChartFocusStrategy<
   ) => ChartPoint<TDatum, TXValue, TYValue> | undefined
 }
 
+export type ChartFocusDirection =
+  'right' | 'left' | 'up' | 'down' | 'rowStart' | 'rowEnd' | 'first' | 'last'
+
 export interface ChartFocusStepContext<
   TDatum = unknown,
   TXValue extends ChartValue = ChartValue,
@@ -2132,10 +2135,8 @@ export interface ChartFocusStepContext<
 > {
   /** The focused point, or `null` before keyboard focus lands. */
   point: ChartPoint<TDatum, TXValue, TYValue> | null
-  /** The DOM `KeyboardEvent.key` value. */
-  key: string
-  /** True when Control or Command is held. */
-  modifier: boolean
+  /** The requested move, independent of the input that produced it. */
+  direction: ChartFocusDirection
 }
 
 export interface ChartFocusResolveContext {

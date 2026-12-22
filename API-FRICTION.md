@@ -9497,6 +9497,6 @@ Each entry records:
 - Severity: medium
 - Owner: API
 - Friction: in a capacity heatmap, ArrowDown moved along the row.
-- Decision (draft): optional `step` and opt-in `focusGrid`. Key names and
-  modifiers stay open.
+- Decision (draft): optional `step` and opt-in `focusGrid`. `step` receives a
+  framework-neutral direction; the DOM host owns the key mapping.
 - Verification: unit tests cover moves, edges, and replaced cells.
