@@ -15,24 +15,24 @@
       "gzip": 30414
     },
     "TanStack DOM host": {
-      "bytes": 83289,
-      "gzip": 29241
+      "bytes": 83283,
+      "gzip": 29244
     },
     "React adapter": {
-      "bytes": 85614,
-      "gzip": 30180
+      "bytes": 85606,
+      "gzip": 30183
     },
     "React line consumer": {
-      "bytes": 109273,
-      "gzip": 39541
+      "bytes": 109267,
+      "gzip": 39542
     },
     "Compact-scale line scene": {
       "bytes": 35859,
       "gzip": 12797
     },
     "React compact-scale line consumer": {
-      "bytes": 91771,
-      "gzip": 32435
+      "bytes": 91765,
+      "gzip": 32437
     },
     "Custom-scale line scene": {
       "bytes": 34043,
