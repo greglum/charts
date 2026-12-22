@@ -49,65 +49,44 @@ export function sceneNodeOwnedPoints(
     }
   }
 
+  const owned = (point: ChartPoint) => pointCandidates(point, scope, lookup)
   if (node.pointOwner) {
-    const owned = pointCandidates(node.pointOwner, scope, lookup)
-    if (owned.length) return owned
+    const matches = owned(node.pointOwner)
+    if (matches.length) return matches
   }
-
-  if (node.pointOwners) {
-    return node.pointOwners.flatMap((point) =>
-      pointCandidates(point, scope, lookup),
-    )
-  }
+  if (node.pointOwners) return node.pointOwners.flatMap(owned)
 
   if ('interaction' in node && node.interaction) {
-    const candidates = node.interaction.point
-      ? [node.interaction.point]
-      : node.interaction.points
-    const owned = candidates.flatMap((candidate) =>
-      pointCandidates(candidate, scope, lookup),
-    )
-    if (owned.length) return owned
+    const { point, points } = node.interaction
+    const matches = point ? owned(point) : points.flatMap(owned)
+    if (matches.length) return matches
   }
 
-  return sceneKeyOwnedPoints(node.key, scope, lookup, fallback)
-}
+  const withinScope = (candidates: readonly ChartPoint[] | undefined) => {
+    if (!candidates) return []
+    // Buckets contain each matching entry once, in scene order. Reuse the
+    // full scope so children can skip membership scans.
+    if (scope === lookup.points)
+      return candidates.length === scope.length ? scope : candidates
+    return candidates.filter((point) => scope.includes(point))
+  }
 
-export function sceneKeyOwnedPoints(
-  key: string,
-  scope: readonly ChartPoint[],
-  lookup: ScenePointLookup,
-  fallback: readonly ChartPoint[] = scope,
-): readonly ChartPoint[] {
-  const withinScope = (candidates: readonly ChartPoint[] | undefined) =>
-    candidates === undefined
-      ? []
-      : scope === lookup.points
-        ? candidates
-        : candidates.filter((point) => scope.includes(point))
-
-  const related = withinScope(lookup.keys.get(key))
-  const exact = related.filter((point) => point.key === key)
-  if (exact.length) return exact
-
-  // Generated geometry may suffix its point key. Resolve longest-first so
-  // opaque keys such as `a` and `a:child` never alias when no owner is given.
-  let candidate = key
-  while (candidate.includes(':')) {
+  const related = withinScope(lookup.keys.get(node.key))
+  // Geometry can suffix a point key. Try exact owners longest-first.
+  let candidate = node.key
+  let points = related
+  while (true) {
+    const exact = points.filter((point) => point.key === candidate)
+    if (exact.length) return exact
     const separator = candidate.lastIndexOf(':')
+    if (separator < 0) break
     candidate = candidate.slice(0, separator)
-    const fragments = withinScope(lookup.keys.get(candidate)).filter(
-      (point) => point.key === candidate,
-    )
-    if (fragments.length) return fragments
+    points = withinScope(lookup.keys.get(candidate))
   }
 
   if (related.length) return related
-  const mark = withinScope(lookup.marks.get(key))
-  if (mark.length) return mark
-
-  // Arbitrary custom subtree keys inherit their nearest explicit scope.
-  return fallback
+  const mark = withinScope(lookup.marks.get(node.key))
+  return mark.length ? mark : fallback
 }
 
 function pointCandidates(
@@ -120,9 +99,10 @@ function pointCandidates(
       point.key === owner.key &&
       (scope === lookup.points || scope.includes(point)),
   )
-  const identical = candidates.filter((point) => point === owner)
-  if (identical.length) return identical
-  if (candidates.length) return candidates
+  if (candidates.length) {
+    const identical = candidates.filter((point) => point === owner)
+    return identical.length ? identical : candidates
+  }
   const semantic = scope.filter(
     (point) =>
       Object.is(point.datum, owner.datum) &&
