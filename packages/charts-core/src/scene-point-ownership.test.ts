@@ -78,6 +78,25 @@ describe('point-set ownership', () => {
     }
   })
 
+  it('does not scan a full mark group for each child owner', () => {
+    const group = sceneNodeOwnedPoints(
+      { ...node, key: 'dots' },
+      scene.points,
+      lookup,
+    )
+    const scan = vi.spyOn(group, 'includes')
+    try {
+      for (const point of scene.points) {
+        expect(
+          sceneNodeOwnedPoints({ ...node, pointOwner: point }, group, lookup),
+        ).toEqual([point])
+      }
+      expect(scan).not.toHaveBeenCalled()
+    } finally {
+      scan.mockRestore()
+    }
+  })
+
   it('prefers reference identity when duplicate keys exist', () => {
     const duplicate = { ...a!, datum: b!.datum }
     const points = [a!, duplicate]
