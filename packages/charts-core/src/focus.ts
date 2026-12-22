@@ -1,4 +1,3 @@
-import { valueKey } from './scales'
 import { mappedFocusCoordinate } from './focus-coordinate-internal'
 import type {
   ChartFocusGroupContext,
@@ -34,14 +33,15 @@ function axisFocus(axis: 'x' | 'y', grouped: boolean) {
       if (!nearest) return []
       const candidates = groupPoints(points, nearest, coordinate)
       const secondaryTarget = axis === 'x' ? y : x
-      const primary = candidates.reduce(
-        (closest, candidate) =>
-          Math.abs(secondary(candidate) - secondaryTarget) <
-          Math.abs(secondary(closest) - secondaryTarget)
-            ? candidate
-            : closest,
-        nearest,
-      )
+      let primary = nearest
+      let closest = Math.abs(secondary(primary) - secondaryTarget)
+      for (const point of candidates) {
+        const delta = Math.abs(secondary(point) - secondaryTarget)
+        if (delta < closest) {
+          closest = delta
+          primary = point
+        }
+      }
       return grouped
         ? [primary, ...candidates.filter((point) => point !== primary)]
         : [primary]
@@ -62,12 +62,13 @@ function axisFocus(axis: 'x' | 'y', grouped: boolean) {
           : (left, right) => left.x - right.x || left.y - right.y,
       )
       if (!grouped) return sorted
-      const unique = new Map<string, (typeof points)[number]>()
-      for (const point of sorted) {
-        const key = valueKey(coordinate(point))
-        if (!unique.has(key)) unique.set(key, point)
-      }
-      return [...unique.values()]
+      const seen = new Set<number>()
+      return sorted.filter((point) => {
+        const key = coordinate(point)
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
     },
   } satisfies UniversalChartFocusStrategy
 }
@@ -95,14 +96,14 @@ function groupPoints<
   point: ChartPoint<TDatum, TXValue, TYValue>,
   coordinate: (point: ChartPoint<TDatum, TXValue, TYValue>) => number,
 ) {
-  const key = valueKey(coordinate(point))
-  const unique = new Map<string, ChartPoint<TDatum, TXValue, TYValue>>()
-  unique.set(valueKey(point.group), point)
+  const key = coordinate(point)
+  const unique = new Map<ChartPoint['group'], (typeof points)[number]>()
+  unique.set(point.group, point)
   for (const candidate of points) {
-    if (valueKey(coordinate(candidate)) !== key) continue
-    const group = valueKey(candidate.group)
-    if (!unique.has(group)) unique.set(group, candidate)
+    const position = coordinate(candidate)
+    if (position !== key && !Object.is(position, key)) continue
+    if (!unique.has(candidate.group)) unique.set(candidate.group, candidate)
   }
-  const sorted = [...unique.values()].sort((left, right) => left.y - right.y)
-  return [point, ...sorted.filter((candidate) => candidate !== point)]
+  const [, ...others] = unique.values()
+  return [point, ...others.sort((left, right) => left.y - right.y)]
 }

@@ -78,6 +78,15 @@ describe('axis focus strategies', () => {
     ).toEqual(['primary', 'different-pixel'])
   })
 
+  it('groups signed zero coordinates without merging numeric and text series', () => {
+    const rows = [
+      point('text', -0, 10, '1', 0),
+      { ...point('numeric', 0, 20, '1', 0), group: 1 },
+    ]
+    expect(focusGroupX.group(rows, { point: rows[0]! })).toEqual(rows)
+    expect(focusGroupX.navigation(rows)).toEqual([rows[0]])
+  })
+
   it('orders grouped y rows by screen y, with x choosing the representative', () => {
     const rows = [
       point('lower-left', 10, 80, 'A', 1),
