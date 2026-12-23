@@ -2,6 +2,7 @@ import { focusedNodeKeys, resolveFocusScene } from './focus-layer'
 import { resolveFocusGuides } from './focus-presentation'
 import { resolveMarkStateScene } from './mark-state'
 import { reconcileChartSvg, reconcileChartSvgFragment } from './reconcile'
+import { chartSceneSource } from './scene-source'
 import {
   sceneMotionNode,
   type SceneMotionMetadata,
@@ -12,20 +13,8 @@ import { viewportTranslationChanged } from './scene-point-map'
 import { createChartSpring } from './spring'
 import { renderChartSvgWithResources } from './svg-resources'
 import { svgClientToScene } from './svg-coordinates'
+import { valueKey } from './scales'
 import { resolveRollingPathPlan } from './motion-path'
-import {
-  motionAncestor,
-  groupAncestor,
-  barShapeElements,
-  createMotionTimingDom,
-  isBarShapeElement,
-  type BarShapeElement,
-  collectMotionFocusLayers,
-  createMotionTimingIndex,
-  markMotionRole,
-  motionSceneSource,
-  type MotionTimingIndex,
-} from './motion-timing-internal'
 import { rectCornerRadiiPath, resolveRectCornerRadii } from './renderer-rect'
 import type {
   RollingPathPlan,
@@ -68,9 +57,12 @@ import type {
   ChartSvgRenderer,
   ChartTooltipPosition,
   ChartValue,
+  InitializedMark,
   RectCornerRadii,
+  SceneGroup,
   SceneNode,
   SceneRect,
+  StaticChartDefinition,
 } from './types'
 import type { ChartSpring } from './spring'
 
@@ -191,6 +183,11 @@ interface SceneMotionDefinitions {
   guides?: Readonly<Record<string, ChartMotionDefinition<any>>>
 }
 
+type SceneMotionSource = readonly [
+  StaticChartDefinition,
+  readonly InitializedMark[],
+]
+
 type ResolvedTiming = Pick<MotionTrack, 'delay' | 'transition'> & {
   disabled: boolean
   path: ChartMotionPath
@@ -282,31 +279,11 @@ function createSvgMotionRuntime(
       const points = new Map(
         context.scene.points.map((point) => [point.key, point]),
       )
-      const timingIndex = createMotionTimingIndex(context.scene)
       const tracks = [
-        ...createBarTracks(
-          root,
-          context.scene,
-          points,
-          timing,
-          runtime,
-          timingIndex,
-        ),
-        ...createPathEnterTracks(
-          root,
-          context.scene,
-          timing,
-          timingIndex,
-          false,
-        ),
-        ...createPathEnterTracks(
-          root,
-          context.scene,
-          timing,
-          timingIndex,
-          true,
-        ),
-        ...createArcTracks(root, context.scene, timing, timingIndex),
+        ...createBarTracks(root, context.scene, points, timing, runtime),
+        ...createCartesianPathTracks(root, context.scene, timing),
+        ...createRadialPathTracks(root, context.scene, timing),
+        ...createArcTracks(root, context.scene, timing),
       ]
       const presentation = createPresentationTracks(
         root,
@@ -316,7 +293,6 @@ function createSvgMotionRuntime(
         context.setPresentationPoints,
         'enter',
         runtime,
-        timingIndex,
       )
       return runTracks(root, [...tracks, ...presentation.tracks], {
         publish: presentation.publish,
@@ -354,8 +330,10 @@ function createSvgMotionRuntime(
         ),
         options,
         runtime,
-        pathPlans: { elements: new Map(), points: new Map() },
-        ...reconcileTiming(context.scene, context.previousScene),
+        pathPlans: {
+          elements: new Map(),
+          points: new Map(),
+        },
       })
       return runTracks(context.root, tracks)
     },
@@ -1268,13 +1246,22 @@ function paintMotionSvgFocusGuides<TDatum>(options: {
   return () => cancellations.forEach((cancel) => cancel())
 }
 
+function collectMotionFocusLayers(nodes: ChartScene['nodes']): SceneGroup[] {
+  const layers: SceneGroup[] = []
+  for (const node of nodes) {
+    if (node.kind !== 'group') continue
+    if (node.focus) layers.push(node)
+    else layers.push(...collectMotionFocusLayers(node.children))
+  }
+  return layers
+}
+
 function createBarTracks(
   root: SVGSVGElement,
   scene: ChartScene,
   points: ReadonlyMap<string, ChartPoint>,
   timingFor: TimingResolver,
   runtime: MotionRuntime,
-  timingIndex: MotionTimingIndex,
 ): MotionTrack[] {
   const groups = [
     ...root.querySelectorAll<SVGGElement>(
@@ -1296,7 +1283,7 @@ function createBarTracks(
       const geometry = barShapeGeometry(shape, scene)
       if (!geometry) return
       const { x: targetX, y: targetY } = geometry
-      const { height: targetHeight } = geometry
+      const { width: targetWidth, height: targetHeight } = geometry
       const baseline = resolveBarBaseline(
         scene,
         key,
@@ -1308,7 +1295,7 @@ function createBarTracks(
         phase: 'enter',
         role: 'bar',
         key,
-        markId: point?.markId ?? timingIndex.markId(seriesKey),
+        markId: point?.markId ?? motionMarkId(scene, seriesKey),
         seriesKey,
         seriesIndex,
         datumIndex,
@@ -1318,63 +1305,55 @@ function createBarTracks(
       })
 
       shape.dataset.tsMotionRole = 'bar'
-      tracks.push(
-        barEntranceTrack(
-          shape,
-          geometry,
-          horizontal,
-          baseline,
-          timing,
-          runtime,
-        ),
+      if (shape.localName === 'path' && geometry.cornerRadii) {
+        const to = barPathGeometryValues(geometry)
+        const from = barPathEntranceValues(to, horizontal, baseline)
+        const states = elementValueStates(runtime, shape, 'bar-geometry', from)
+        const apply = (values: readonly number[]) => {
+          applyBarPathGeometry(shape, values)
+        }
+        const finish = () => {
+          finishBarShapeGeometry(shape, geometry)
+          delete shape.dataset.tsMotionRole
+        }
+        apply(from)
+        tracks.push({
+          ...timing,
+          values: bindMotionValues(states, from, to),
+          apply,
+          finish,
+          cancel: () => delete shape.dataset.tsMotionRole,
+        })
+        return
+      }
+      const names = horizontal ? ['x', 'width'] : ['y', 'height']
+      const from = [baseline, 0]
+      const to = horizontal ? [targetX, targetWidth] : [targetY, targetHeight]
+      const states = names.flatMap((name, index) =>
+        elementValueStates(runtime, shape, name, [from[index] ?? 0]),
       )
+      const apply = (values: readonly number[]) => {
+        applyBarShapeGeometry(shape, geometry, horizontal, values)
+      }
+      const finish = () => {
+        finishBarShapeGeometry(shape, geometry)
+        delete shape.dataset.tsMotionRole
+      }
+      apply(from)
+      tracks.push({
+        ...timing,
+        values: bindMotionValues(states, from, to),
+        apply,
+        finish,
+        cancel: () => delete shape.dataset.tsMotionRole,
+      })
     })
   })
 
   return tracks
 }
 
-function barEntranceTrack(
-  element: BarShapeElement,
-  geometry: BarShapeGeometry,
-  horizontal: boolean,
-  baseline: number,
-  timing: ResolvedTiming,
-  runtime: MotionRuntime,
-): MotionTrack {
-  const path =
-    element.localName === 'path' && geometry.cornerRadii
-      ? barPathGeometryValues(geometry)
-      : undefined
-  const names = horizontal ? ['x', 'width'] : ['y', 'height']
-  const to =
-    path ??
-    (horizontal ? [geometry.x, geometry.width] : [geometry.y, geometry.height])
-  const from = path
-    ? barPathEntranceValues(path, horizontal, baseline)
-    : [baseline, 0]
-  const states = path
-    ? elementValueStates(runtime, element, 'bar-geometry', from)
-    : names.flatMap((name, index) =>
-        elementValueStates(runtime, element, name, [from[index] ?? 0]),
-      )
-  const apply = (values: readonly number[]) => {
-    if (path) applyBarPathGeometry(element, values)
-    else applyBarShapeGeometry(element, geometry, horizontal, values)
-  }
-  const cleanup = () => element.removeAttribute('data-ts-motion-role')
-  apply(from)
-  return {
-    ...timing,
-    values: bindMotionValues(states, from, to),
-    apply,
-    finish() {
-      finishBarShapeGeometry(element, geometry)
-      cleanup()
-    },
-    cancel: cleanup,
-  }
-}
+type BarShapeElement = SVGRectElement | SVGPathElement
 
 interface BarShapeGeometry {
   x: number
@@ -1451,6 +1430,14 @@ function applyBarPathGeometry(
       cornerRadii,
     ),
   )
+}
+
+function barShapeElements(group: SVGGElement): BarShapeElement[] {
+  return [...group.children].filter(isBarShapeElement)
+}
+
+function isBarShapeElement(element: Element): element is BarShapeElement {
+  return element.localName === 'rect' || element.localName === 'path'
 }
 
 function barShapeGeometry(
@@ -1533,94 +1520,126 @@ function finishBarShapeGeometry(
   element.setAttribute('height', formatNumber(geometry.height))
 }
 
-function enterSeriesTiming(
-  timingFor: TimingResolver,
-  timingIndex: MotionTimingIndex,
-  role: ChartMotionRole,
-  seriesKey: string,
-  seriesIndex: number,
-) {
-  return timingFor({
-    phase: 'enter',
-    role,
-    key: seriesKey,
-    markId: timingIndex.markId(seriesKey),
-    seriesKey,
-    seriesIndex,
-    datumIndex: 0,
-    datumCount: 1,
-    datum: undefined,
-    point: undefined,
-  })
-}
-
-function createPathEnterTracks(
+function createCartesianPathTracks(
   root: SVGSVGElement,
   scene: ChartScene,
   timingFor: TimingResolver,
-  timingIndex: MotionTimingIndex,
-  radial: boolean,
 ): MotionTrack[] {
-  const selector = radial
-    ? 'g.ts-chart__radial-line, g.ts-chart__radial-area, g.ts-chart__radial-dot'
-    : 'g.ts-chart__line:not(.ts-chart__radial-line), g.ts-chart__area:not(.ts-chart__radial-area)'
-  return Array.from(
-    root.querySelectorAll<SVGGElement>(selector),
-    (group, seriesIndex) => {
-      const role = group.classList.contains(
-        radial ? 'ts-chart__radial-area' : 'ts-chart__area',
+  const groups = [
+    ...root.querySelectorAll<SVGGElement>(
+      'g.ts-chart__line:not(.ts-chart__radial-line), g.ts-chart__area:not(.ts-chart__radial-area)',
+    ),
+  ]
+  return groups.map((group, seriesIndex) => {
+    const role: ChartMotionRole = group.classList.contains('ts-chart__area')
+      ? 'area'
+      : 'line'
+    const seriesKey =
+      group.getAttribute('data-ts-key') ?? `${role}:${seriesIndex}`
+    const timing = timingFor({
+      phase: 'enter',
+      role,
+      key: seriesKey,
+      markId: motionMarkId(scene, seriesKey),
+      seriesKey,
+      seriesIndex,
+      datumIndex: 0,
+      datumCount: 1,
+      datum: undefined,
+      point: undefined,
+    })
+    const horizontal = scenePathAffinity(scene, seriesKey) === 'y'
+    const baseline = resolvePathBaseline(scene, horizontal)
+    const previousTransform = group.getAttribute('transform')
+    group.dataset.tsMotionRole = role
+    const apply = (values: readonly number[]) => {
+      const progress = values[0] ?? 0
+      const transform = horizontal
+        ? `matrix(${formatNumber(progress)} 0 0 1 ${formatNumber(baseline * (1 - progress))} 0)`
+        : `matrix(1 0 0 ${formatNumber(progress)} 0 ${formatNumber(baseline * (1 - progress))})`
+      group.setAttribute(
+        'transform',
+        previousTransform ? `${previousTransform} ${transform}` : transform,
       )
-        ? 'area'
-        : radial && group.classList.contains('ts-chart__radial-dot')
-          ? 'dot'
-          : 'line'
-      const seriesKey =
-        group.getAttribute('data-ts-key') ?? `${role}:${seriesIndex}`
-      const timing = enterSeriesTiming(
-        timingFor,
-        timingIndex,
-        role,
-        seriesKey,
-        seriesIndex,
+    }
+    const cleanup = () => {
+      if (previousTransform === null) group.removeAttribute('transform')
+      else group.setAttribute('transform', previousTransform)
+      delete group.dataset.tsMotionRole
+    }
+    apply([0])
+    return {
+      ...timing,
+      values: bindMotionValues(undefined, [0], [1]),
+      apply,
+      finish: cleanup,
+      cancel: cleanup,
+    }
+  })
+}
+
+function createRadialPathTracks(
+  root: SVGSVGElement,
+  scene: ChartScene,
+  timingFor: TimingResolver,
+): MotionTrack[] {
+  const groups = [
+    ...root.querySelectorAll<SVGGElement>(
+      'g.ts-chart__radial-line, g.ts-chart__radial-area, g.ts-chart__radial-dot',
+    ),
+  ]
+  return groups.map((group, seriesIndex) => {
+    const role: ChartMotionRole = group.classList.contains(
+      'ts-chart__radial-area',
+    )
+      ? 'area'
+      : group.classList.contains('ts-chart__radial-dot')
+        ? 'dot'
+        : 'line'
+    const seriesKey =
+      group.getAttribute('data-ts-key') ?? `${role}:${seriesIndex}`
+    const timing = timingFor({
+      phase: 'enter',
+      role,
+      key: seriesKey,
+      markId: motionMarkId(scene, seriesKey),
+      seriesKey,
+      seriesIndex,
+      datumIndex: 0,
+      datumCount: 1,
+      datum: undefined,
+      point: undefined,
+    })
+    const previousTransform = group.getAttribute('transform')
+    group.dataset.tsMotionRole = role
+    const apply = (values: readonly number[]) => {
+      const progress = values[0] ?? 0
+      const transform = `scale(${formatNumber(progress)})`
+      group.setAttribute(
+        'transform',
+        previousTransform ? `${previousTransform} ${transform}` : transform,
       )
-      const horizontal = !radial && scenePathAffinity(scene, seriesKey) === 'y'
-      const baseline = radial ? 0 : resolvePathBaseline(scene, horizontal)
-      const previousTransform = group.getAttribute('transform')
-      group.dataset.tsMotionRole = role
-      const apply = (values: readonly number[]) => {
-        const progress = values[0] ?? 0
-        const transform = radial
-          ? `scale(${formatNumber(progress)})`
-          : horizontal
-            ? `matrix(${formatNumber(progress)} 0 0 1 ${formatNumber(baseline * (1 - progress))} 0)`
-            : `matrix(1 0 0 ${formatNumber(progress)} 0 ${formatNumber(baseline * (1 - progress))})`
-        group.setAttribute(
-          'transform',
-          previousTransform ? `${previousTransform} ${transform}` : transform,
-        )
-      }
-      const cleanup = () => {
-        if (previousTransform === null) group.removeAttribute('transform')
-        else group.setAttribute('transform', previousTransform)
-        delete group.dataset.tsMotionRole
-      }
-      apply([0])
-      return {
-        ...timing,
-        values: bindMotionValues(undefined, [0], [1]),
-        apply,
-        finish: cleanup,
-        cancel: cleanup,
-      }
-    },
-  )
+    }
+    const cleanup = () => {
+      if (previousTransform === null) group.removeAttribute('transform')
+      else group.setAttribute('transform', previousTransform)
+      delete group.dataset.tsMotionRole
+    }
+    apply([0])
+    return {
+      ...timing,
+      values: bindMotionValues(undefined, [0], [1]),
+      apply,
+      finish: cleanup,
+      cancel: cleanup,
+    }
+  })
 }
 
 function createArcTracks(
   root: SVGSVGElement,
   scene: ChartScene,
   timingFor: TimingResolver,
-  timingIndex: MotionTimingIndex,
 ): MotionTrack[] {
   const groups = [...root.querySelectorAll<SVGGElement>('g.ts-chart__arc')]
   return groups.flatMap((group, seriesIndex) => {
@@ -1630,13 +1649,18 @@ function createArcTracks(
     const role: ChartMotionRole = group.classList.contains('ts-chart__bar')
       ? 'bar'
       : 'arc'
-    const timing = enterSeriesTiming(
-      timingFor,
-      timingIndex,
+    const timing = timingFor({
+      phase: 'enter',
       role,
+      key: seriesKey,
+      markId: motionMarkId(scene, seriesKey),
       seriesKey,
       seriesIndex,
-    )
+      datumIndex: 0,
+      datumCount: 1,
+      datum: undefined,
+      point: undefined,
+    })
     const document = root.ownerDocument
     let definitions = root.querySelector<SVGDefsElement>('defs')
     if (!definitions) {
@@ -1833,7 +1857,6 @@ function reconcileMotionSvg(
     return () => {}
   }
 
-  const timing = reconcileTiming(context.scene, context.previousScene)
   const tracks: MotionTrack[] = []
   const pathPlans = createRollingPathPlans(
     currentRoot,
@@ -1841,7 +1864,6 @@ function reconcileMotionSvg(
     context.previousScene,
     context.scene,
     timingFor,
-    timing.timingIndex,
   )
   reconcileMotionElement(currentRoot, nextRoot, tracks, {
     scene: context.scene,
@@ -1850,7 +1872,6 @@ function reconcileMotionSvg(
     options,
     runtime,
     pathPlans,
-    ...timing,
   })
   const root = currentRoot as SVGSVGElement
   const presentation = createPresentationTracks(
@@ -1861,7 +1882,6 @@ function reconcileMotionSvg(
     context.setPresentationPoints,
     'update',
     runtime,
-    timing.timingIndex,
     pathPlans,
   )
   return runTracks(root, [...tracks, ...presentation.tracks], {
@@ -1870,16 +1890,7 @@ function reconcileMotionSvg(
   })
 }
 
-function reconcileTiming(scene: ChartScene, previousScene?: ChartScene) {
-  const timingDom = createMotionTimingDom()
-  const timingIndex = createMotionTimingIndex(scene, timingDom)
-  const previousTimingIndex = previousScene
-    ? createMotionTimingIndex(previousScene, timingDom)
-    : timingIndex
-  return { timingDom, timingIndex, previousTimingIndex }
-}
-
-interface MotionReconcileContext extends ReturnType<typeof reconcileTiming> {
+interface MotionReconcileContext {
   scene: ChartScene
   previousScene?: ChartScene
   timingFor: TimingResolver
@@ -1894,7 +1905,6 @@ function createRollingPathPlans(
   previousScene: ChartScene | undefined,
   scene: ChartScene,
   timingFor: TimingResolver,
-  timingIndex: MotionTimingIndex,
 ): RollingPathPlans {
   const elements = new Map<string, PlannedRollingPath>()
   const points = new Map<string, PlannedRollingPath>()
@@ -1911,7 +1921,7 @@ function createRollingPathPlans(
   for (const [key] of nextPaths) {
     const currentPath = currentPaths.get(key)
     if (!currentPath) continue
-    const motionContext = timingIndex.resolve(currentPath, 'update')
+    const motionContext = elementTimingContext(currentPath, 'update', scene)
     if (!motionContext) continue
     const timing = timingFor(motionContext)
     if (!isRollingPathMotion(timing.path)) continue
@@ -2154,19 +2164,19 @@ function reconcileMotionElement(
     }
     const nextChild = nextNode as Element
     const matched = currentByIdentity.get(nextIdentities[index++])
-    const retained =
+    let rendered: Element
+    if (
       matched &&
       matched.namespaceURI === nextChild.namespaceURI &&
       matched.localName === nextChild.localName
-    const rendered = retained ? matched : (nextChild.cloneNode(true) as Element)
-    if (rendered !== cursor) {
-      current.insertBefore(rendered, cursor)
-      context.timingDom.invalidate(current, rendered)
-    }
-    if (retained) {
-      unmatched.delete(rendered)
+    ) {
+      rendered = matched
+      unmatched.delete(matched)
+      if (rendered !== cursor) current.insertBefore(rendered, cursor)
       reconcileMotionElement(rendered, nextChild, tracks, context)
     } else {
+      rendered = nextChild.cloneNode(true) as Element
+      current.insertBefore(rendered, cursor)
       addEnterMotionTrack(rendered, tracks, context)
     }
     cursor = rendered.nextSibling
@@ -2175,8 +2185,6 @@ function reconcileMotionElement(
   for (const child of unmatched) {
     if (child.parentElement === current) {
       addExitMotionTrack(child, tracks, context)
-      if (child.parentElement !== current)
-        context.timingDom.invalidate(current, child)
     }
   }
 }
@@ -2187,8 +2195,7 @@ function addUpdateTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  let timingContext = context.timingIndex.resolve(current, 'update')
-  const className = current.localName === 'g' && current.getAttribute('class')
+  let timingContext = elementTimingContext(current, 'update', context.scene)
   let timing: ResolvedTiming | undefined
   const pathKey = current.getAttribute('data-ts-key')
   const rolling = pathKey ? context.pathPlans.elements.get(pathKey) : undefined
@@ -2257,9 +2264,6 @@ function addUpdateTrack(
     else if (target !== null) current.setAttribute(name, target)
   }
 
-  if (className !== false && className !== current.getAttribute('class'))
-    context.timingDom.invalidate(current, current)
-
   if (rollingTransform && timingContext && rolling) {
     current.setAttribute('data-ts-motion-role', timingContext.role)
     const apply = (values: readonly number[]) => {
@@ -2290,7 +2294,7 @@ function addUpdateTrack(
 
   if (!attributes.length) return
 
-  timingContext ??= context.timingIndex.resolve(current, 'update')
+  timingContext ??= elementTimingContext(current, 'update', context.scene)
   if (!timingContext) {
     finishMotionAttributes(current, attributes)
     return
@@ -2416,7 +2420,7 @@ function addSemanticPathUpdateTrack(
   const geometry = compatiblePathGeometry(previous, target)
   if (!geometry) return false
   const resolvedContext =
-    timingContext ?? context.timingIndex.resolve(current, 'update')
+    timingContext ?? elementTimingContext(current, 'update', context.scene)
   if (!resolvedContext) return false
   const sourceValues = livePathGeometryValues(
     current,
@@ -2494,7 +2498,7 @@ function addEnterMotionTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  const timingContext = context.timingIndex.resolve(element, 'enter')
+  const timingContext = elementTimingContext(element, 'enter', context.scene)
   if (!timingContext) return
   const timing = context.timingFor(timingContext)
   element.setAttribute('data-ts-motion-role', timingContext.role)
@@ -2538,16 +2542,16 @@ function addEnterMotionTrack(
   if (
     timingContext.role === 'bar' &&
     isBarShapeElement(element) &&
-    !motionAncestor(element, '[data-ts-focus-retarget]')
+    !element.closest('[data-ts-focus-retarget]')
   ) {
-    const horizontal = Boolean(groupAncestor(element, 'bar-x'))
+    const horizontal = Boolean(element.closest('g.ts-chart__bar-x'))
     const geometry = barShapeGeometry(element, context.scene)
     if (!geometry) {
       element.removeAttribute('data-ts-motion-role')
       return
     }
     const { x: targetX, y: targetY } = geometry
-    const { height: targetHeight } = geometry
+    const { width: targetWidth, height: targetHeight } = geometry
     const baseline = resolveBarBaseline(
       context.scene,
       timingContext.key,
@@ -2555,16 +2559,55 @@ function addEnterMotionTrack(
       horizontal,
       horizontal ? targetX : targetY + targetHeight,
     )
-    tracks.push(
-      barEntranceTrack(
-        element,
-        geometry,
-        horizontal,
-        baseline,
-        timing,
+    if (element.localName === 'path' && geometry.cornerRadii) {
+      const to = barPathGeometryValues(geometry)
+      const from = barPathEntranceValues(to, horizontal, baseline)
+      const states = elementValueStates(
         context.runtime,
-      ),
+        element,
+        'bar-geometry',
+        from,
+      )
+      const apply = (values: readonly number[]) => {
+        applyBarPathGeometry(element, values)
+      }
+      apply(from)
+      tracks.push({
+        ...timing,
+        values: bindMotionValues(states, from, to),
+        apply,
+        finish() {
+          finishBarShapeGeometry(element, geometry)
+          element.removeAttribute('data-ts-motion-role')
+        },
+        cancel() {
+          element.removeAttribute('data-ts-motion-role')
+        },
+      })
+      return
+    }
+    const names = horizontal ? ['x', 'width'] : ['y', 'height']
+    const from = [baseline, 0]
+    const to = horizontal ? [targetX, targetWidth] : [targetY, targetHeight]
+    const states = names.flatMap((name, index) =>
+      elementValueStates(context.runtime, element, name, [from[index] ?? 0]),
     )
+    const apply = (values: readonly number[]) => {
+      applyBarShapeGeometry(element, geometry, horizontal, values)
+    }
+    apply(from)
+    tracks.push({
+      ...timing,
+      values: bindMotionValues(states, from, to),
+      apply,
+      finish() {
+        finishBarShapeGeometry(element, geometry)
+        element.removeAttribute('data-ts-motion-role')
+      },
+      cancel() {
+        element.removeAttribute('data-ts-motion-role')
+      },
+    })
     return
   }
 
@@ -2622,14 +2665,20 @@ function addExitMotionTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  const retargetLayer = motionAncestor(element, 'g[data-ts-focus-retarget]')
+  const retargetLayer = element.closest<SVGGElement>(
+    'g[data-ts-focus-retarget]',
+  )
   const cleanup = () => {
     element.remove()
     if (retargetLayer && !retargetLayer.children.length) {
       retargetLayer.setAttribute('visibility', 'hidden')
     }
   }
-  const timingContext = context.previousTimingIndex.resolve(element, 'exit')
+  const timingContext = elementTimingContext(
+    element,
+    'exit',
+    context.previousScene ?? context.scene,
+  )
   if (!timingContext) {
     cleanup()
     return
@@ -2866,6 +2915,382 @@ function finiteOpacity(value: string | null) {
   return Number.isFinite(opacity) ? opacity : 1
 }
 
+function elementTimingContext(
+  element: Element,
+  phase: ChartMotionPhase,
+  scene: ChartScene,
+): ChartMotionContext | undefined {
+  if (element.closest('[data-ts-focus-retarget]')) {
+    return guideOrMarkTimingContext(element, phase, scene)
+  }
+  const barGroup = element.closest<SVGGElement>(
+    'g.ts-chart__bar-y, g.ts-chart__bar-x',
+  )
+  const lineGroup = element.closest<SVGGElement>('g.ts-chart__line')
+  const group = barGroup ?? lineGroup
+  if (!group) return guideOrMarkTimingContext(element, phase, scene)
+  const role: ChartMotionRole = barGroup ? 'bar' : 'line'
+  const root = element.closest<SVGSVGElement>('svg')
+  const groups = root
+    ? [
+        ...root.querySelectorAll<SVGGElement>(
+          role === 'bar'
+            ? 'g.ts-chart__bar-y, g.ts-chart__bar-x'
+            : 'g.ts-chart__line',
+        ),
+      ]
+    : [group]
+  const seriesIndex = Math.max(0, groups.indexOf(group))
+  const seriesKey =
+    group.getAttribute('data-ts-key') ?? `${role}:${seriesIndex}`
+  const key =
+    element.getAttribute('data-ts-key') ??
+    (role === 'line' ? seriesKey : `${seriesKey}:0`)
+  const point = scene.points.find(
+    (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
+  )
+  const shapes = barGroup ? barShapeElements(barGroup) : []
+  const datumIndex =
+    point?.datumIndex ?? Math.max(0, shapes.indexOf(element as BarShapeElement))
+  return {
+    phase,
+    role,
+    key,
+    markId: point?.markId ?? motionMarkId(scene, seriesKey),
+    seriesKey,
+    seriesIndex,
+    datumIndex,
+    datumCount: barGroup ? Math.max(1, shapes.length) : 1,
+    datum: point?.datum,
+    point,
+  }
+}
+
+function guideOrMarkTimingContext(
+  element: Element,
+  phase: ChartMotionPhase,
+  scene: ChartScene,
+): ChartMotionContext | undefined {
+  const key = element.getAttribute('data-ts-key')
+  if (!key) return undefined
+
+  const focusGuide = element.closest<SVGGElement>('g.ts-chart__crosshair')
+  if (focusGuide) {
+    const ownerKey = focusGuide.getAttribute('data-ts-key') ?? key
+    const markId = motionMarkId(scene, ownerKey)
+    return {
+      phase,
+      role: markMotionRole(focusGuide, element),
+      key,
+      markId,
+      seriesKey: ownerKey,
+      seriesIndex: 0,
+      datumIndex: 0,
+      datumCount: 1,
+      datum: undefined,
+      point: undefined,
+    }
+  }
+
+  const presentationFocusLayer = element.closest<SVGGElement>(
+    'g.ts-chart__focus-layer',
+  )
+  if (
+    presentationFocusLayer &&
+    !presentationFocusLayer.hasAttribute('data-ts-focus-retarget')
+  ) {
+    const focusPoints = collectMotionFocusLayers(scene.nodes).flatMap(
+      (layer) => layer.focus?.points ?? [],
+    )
+    const point = focusPoints.find(
+      (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
+    )
+    if (!point) return undefined
+    const markPoints = focusPoints.filter(
+      (candidate) => candidate.markId === point.markId,
+    )
+    return {
+      phase,
+      role: markMotionRole(presentationFocusLayer, element),
+      key,
+      markId: point.markId,
+      seriesKey: `${point.markId}:${motionGroupIdentity(point)}`,
+      seriesIndex: 0,
+      datumIndex: point.datumIndex,
+      datumCount: Math.max(1, markPoints.length),
+      datum: point.datum,
+      point,
+    }
+  }
+
+  const axes = element.closest<SVGGElement>('g.ts-chart__axes')
+  const grid = element.closest<SVGGElement>('g.ts-chart__grid')
+  const scaleId = guideScaleId(scene, key)
+  const axis = scaleId ? guideScaleChannel(scene, scaleId) : undefined
+  if (scaleId && axis && (axes || grid)) {
+    const role: ChartMotionRole = grid
+      ? 'grid'
+      : key === `${scaleId}-axis`
+        ? 'axis'
+        : key.startsWith(`${scaleId}-tick-rule:`)
+          ? 'tick'
+          : key.startsWith(`${scaleId}-tick-label:`)
+            ? 'tick-label'
+            : key === `${scaleId}-label`
+              ? 'axis-label'
+              : 'axis'
+    const parent = grid ?? axes
+    const prefix =
+      role === 'grid'
+        ? `${scaleId}-grid:`
+        : role === 'tick'
+          ? `${scaleId}-tick-rule:`
+          : role === 'tick-label'
+            ? `${scaleId}-tick-label:`
+            : key
+    const peers = parent
+      ? [...parent.querySelectorAll<Element>('[data-ts-key]')].filter(
+          (candidate) =>
+            candidate.getAttribute('data-ts-key')?.startsWith(prefix) ?? false,
+        )
+      : [element]
+    return {
+      phase,
+      role,
+      key,
+      axis,
+      scaleId,
+      seriesKey: `${role}:${scaleId}`,
+      seriesIndex: Math.max(0, Object.keys(scene.scales).indexOf(scaleId)),
+      datumIndex: Math.max(0, peers.indexOf(element)),
+      datumCount: Math.max(1, peers.length),
+      datum: undefined,
+      point: undefined,
+    }
+  }
+
+  const marks = element.closest<SVGGElement>('g.ts-chart__marks')
+  if (!marks) return undefined
+  const focusLayer = element.closest<SVGGElement>('g.ts-chart__focus-layer')
+  if (focusLayer && !focusLayer.hasAttribute('data-ts-focus-retarget')) {
+    return undefined
+  }
+  const focusContext = focusLayer
+    ? retargetFocusContext(element, focusLayer, scene)
+    : undefined
+  const point = focusContext
+    ? focusContext.point
+    : motionPointForKey(scene.points, key)
+  let owner = element
+  const ownerParent = focusLayer ?? marks
+  while (owner.parentElement && owner.parentNode !== ownerParent) {
+    owner = owner.parentElement
+  }
+  const ownerKey = owner.getAttribute('data-ts-key') ?? key
+  const markId =
+    point?.markId ?? focusContext?.markId ?? motionMarkId(scene, ownerKey)
+  const role = markMotionRole(owner, element)
+  const markPoints = markId
+    ? (focusContext?.layer.focus?.points ?? scene.points).filter(
+        (candidate) => candidate.markId === markId,
+      )
+    : []
+  const seriesKey = point
+    ? `${point.markId}:${String(point.group ?? '')}`
+    : ownerKey
+  return {
+    phase,
+    role,
+    key,
+    markId,
+    seriesKey,
+    seriesIndex: 0,
+    datumIndex: point?.datumIndex ?? 0,
+    datumCount: Math.max(1, markPoints.length),
+    datum: point?.datum,
+    point,
+  }
+}
+
+function guideScaleId(scene: ChartScene, key: string): string | undefined {
+  return Object.keys(scene.scales)
+    .filter(
+      (id) =>
+        key === `${id}-axis` ||
+        key === `${id}-label` ||
+        key.startsWith(`${id}-tick-rule:`) ||
+        key.startsWith(`${id}-tick-label:`) ||
+        key.startsWith(`${id}-grid:`),
+    )
+    .sort((left, right) => right.length - left.length)[0]
+}
+
+function guideScaleChannel(
+  scene: ChartScene,
+  scaleId: string,
+): 'x' | 'y' | undefined {
+  if (scaleId === 'x' || scaleId === 'y') return scaleId
+  const definition = motionSceneSource(scene)?.[0]
+  return definition?.scales?.[scaleId]?.channel
+}
+
+function retargetFocusContext(
+  element: Element,
+  focusLayer: SVGGElement,
+  scene: ChartScene,
+):
+  | {
+      layer: SceneGroup
+      markId: string | undefined
+      point: ChartPoint | undefined
+    }
+  | undefined {
+  const layerKey = focusLayer.getAttribute('data-ts-key')
+  if (!layerKey) return undefined
+  const layer = findSceneGroup(scene.nodes, layerKey)
+  if (!layer?.focus?.retarget) return undefined
+  const focusMarkId =
+    layer.focus.markId ??
+    motionMarkId(
+      scene,
+      layerKey.startsWith('focus:')
+        ? layerKey.slice('focus:'.length)
+        : layerKey,
+    )
+  const prefix = `${layerKey}:selection:`
+  let current: Element | null = element
+  let slot: number | undefined
+  let selectionKeySeen = false
+  while (current && current !== focusLayer) {
+    const key = current.getAttribute('data-ts-key')
+    if (key?.startsWith(prefix)) {
+      selectionKeySeen = true
+      const encoded = key.slice(prefix.length).split(':')[0] ?? ''
+      const value = Number(encoded)
+      if (
+        Number.isSafeInteger(value) &&
+        value >= 0 &&
+        String(value) === encoded
+      ) {
+        slot = value
+      }
+      break
+    }
+    current = current.parentElement
+  }
+  const activePoints = layer.focus.activePoints
+  const onlyPoint = activePoints?.length === 1 ? activePoints[0] : undefined
+  let point = selectionKeySeen
+    ? slot === undefined
+      ? undefined
+      : activePoints?.[slot]
+    : focusMarkId
+      ? onlyPoint
+      : activePoints?.[0]
+  const usesStructuralOwnership = !selectionKeySeen || element.localName === 'g'
+  if (
+    point &&
+    usesStructuralOwnership &&
+    focusMarkId &&
+    point.markId !== focusMarkId &&
+    !point.markId.startsWith(`${focusMarkId}:`)
+  ) {
+    point = undefined
+  }
+  return {
+    layer,
+    markId: focusMarkId,
+    point,
+  }
+}
+
+function findSceneGroup(
+  nodes: readonly ChartScene['nodes'][number][],
+  key: string,
+): SceneGroup | undefined {
+  for (const node of nodes) {
+    if (node.kind !== 'group') continue
+    if (node.key === key) return node
+    const nested = findSceneGroup(node.children, key)
+    if (nested) return nested
+  }
+  return undefined
+}
+
+function motionPointForKey(
+  points: readonly ChartPoint[],
+  key: string,
+): ChartPoint | undefined {
+  let match: ChartPoint | undefined
+  for (const point of points) {
+    if (
+      key !== point.key &&
+      key !== `${point.key}:dot` &&
+      !key.startsWith(`${point.key}:`)
+    ) {
+      continue
+    }
+    if (!match || point.key.length > match.key.length) match = point
+  }
+  return match
+}
+
+function markMotionRole(owner: Element, element: Element): ChartMotionRole {
+  let className = ''
+  let current: Element | null = element
+  while (current) {
+    className += ` ${current.getAttribute('class') ?? ''}`
+    if (current === owner) break
+    current = current.parentElement
+  }
+  if (
+    className.includes('ts-chart__area') ||
+    className.includes('ts-chart__radial-area')
+  )
+    return 'area'
+  // Radial bars also carry the arc geometry role for inspection. Keep the
+  // authored mark role semantic when both classes are present.
+  if (className.includes('ts-chart__bar')) return 'bar'
+  if (className.includes('ts-chart__arc')) return 'arc'
+  if (className.includes('ts-chart__arrow')) return 'arrow'
+  if (className.includes('ts-chart__band')) return 'band'
+  if (className.includes('ts-chart__dot')) return 'dot'
+  if (className.includes('ts-chart__facet')) return 'facet'
+  if (className.includes('ts-chart__frame')) return 'frame'
+  if (className.includes('ts-chart__geo')) return 'geo'
+  if (className.includes('ts-chart__hexagon')) return 'hexagon'
+  if (className.includes('ts-chart__line')) return 'line'
+  if (className.includes('ts-chart__link')) return 'link'
+  if (className.includes('ts-chart__text')) return 'text'
+  if (className.includes('ts-chart__rect')) return 'rect'
+  if (className.includes('ts-chart__waffle')) return 'rect'
+  if (className.includes('ts-chart__rule')) return 'rule'
+  if (className.includes('ts-chart__tick')) return 'tick'
+  if (className.includes('ts-chart__vector')) return 'vector'
+  if (element.localName === 'circle') return 'dot'
+  if (element.localName === 'text') return 'text'
+  if (element.localName === 'rect') return 'rect'
+  if (element.localName === 'line') return 'rule'
+  if (element.localName === 'path') return 'area'
+  return 'mark'
+}
+
+function motionMarkId(scene: ChartScene, key: string): string | undefined {
+  const focusGuide = scene.focusGuides
+    ?.slice()
+    .sort((left, right) => right.key.length - left.key.length)
+    .find((guide) => key === guide.key || key.startsWith(`${guide.key}:`))
+  if (focusGuide) return focusGuide.markId
+  const source = motionSceneSource(scene)
+  const candidates = new Set([
+    ...scene.points.map((point) => point.markId),
+    ...(source?.[1].map((mark) => mark.id) ?? []),
+  ])
+  return [...candidates]
+    .sort((left, right) => right.length - left.length)
+    .find((candidate) => key === candidate || key.startsWith(`${candidate}:`))
+}
+
 function createPresentationTracks(
   root: SVGSVGElement,
   scene: ChartScene,
@@ -2874,7 +3299,6 @@ function createPresentationTracks(
   setPresentationPoints: ((points: readonly ChartPoint[]) => void) | undefined,
   defaultPhase: 'enter' | 'update',
   runtime: MotionRuntime,
-  timingIndex: MotionTimingIndex,
   rollingPlans?: RollingPathPlans,
 ) {
   const verticalBars = keyedElements(
@@ -2943,7 +3367,7 @@ function createPresentationTracks(
       const element =
         elements.get(point.key) ?? elements.get(`${point.key}:dot`)
       const context = element
-        ? timingIndex.resolve(element, 'update')
+        ? elementTimingContext(element, 'update', scene)
         : undefined
       if (!context) {
         presented.set(identity, point)
@@ -3105,7 +3529,7 @@ function createPresentationTracks(
             : 'enter',
       role,
       key: seriesKey,
-      markId: points[0]?.markId ?? timingIndex.markId(seriesKey),
+      markId: points[0]?.markId ?? motionMarkId(scene, seriesKey),
       seriesKey,
       seriesIndex: Math.max(0, series.indexOf(seriesKey)),
       datumIndex: 0,
@@ -3212,6 +3636,10 @@ function keyedElementMap(root: ParentNode, selector: string) {
 
 function pointIdentity(point: ChartPoint) {
   return `${point.markId}\0${point.key}`
+}
+
+function motionGroupIdentity(point: ChartPoint) {
+  return valueKey(point.group)
 }
 
 function seriesElementForPoint(
@@ -3506,6 +3934,14 @@ function motionDefinitions(
     ...(hasMarks ? { marks } : {}),
     ...(hasGuides ? { guides } : {}),
   }
+}
+
+function motionSceneSource(scene: ChartScene): SceneMotionSource | undefined {
+  return (
+    scene as ChartScene & {
+      [chartSceneSource]?: SceneMotionSource
+    }
+  )[chartSceneSource]
 }
 
 function resolveBarBaseline(
