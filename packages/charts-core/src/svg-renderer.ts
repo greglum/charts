@@ -123,26 +123,14 @@ function renderNode(
       return `<circle${common} cx="${number(node.x)}" cy="${number(node.y)}" r="${number(node.radius)}"/>`
     case 'rect':
       return node.cornerRadii === undefined
-        ? `<rect${common} x="${number(node.x)}" y="${number(node.y)}" width="${number(node.width)}" height="${number(node.height)}"${node.radius === undefined ? '' : ` rx="${number(node.radius)}"`}/>`
+        ? `<rect${common} x="${number(node.x)}" y="${number(node.y)}" width="${number(node.width)}" height="${number(node.height)}"${node.radius === undefined ? '' : ` rx="${number(Math.min(node.radius, node.width / 2, node.height / 2))}"`}/>`
         : `<path${common} d="${rectCornerRadiiPath(node.x, node.y, node.width, node.height, node.cornerRadii)}"/>`
     case 'label': {
       const transform =
         node.rotate === undefined
           ? ''
           : ` transform="rotate(${number(node.rotate)} ${number(node.x)} ${number(node.y)})"`
-      const anchor = node.anchor ? ` text-anchor="${node.anchor}"` : ''
-      const baseline = node.baseline
-        ? ` dominant-baseline="${node.baseline}"`
-        : ''
-      const fontSize =
-        node.fontSize === undefined
-          ? ''
-          : ` font-size="${number(node.fontSize)}"`
-      const fontWeight =
-        node.fontWeight === undefined
-          ? ''
-          : ` font-weight="${number(node.fontWeight)}"`
-      return `<text${common} x="${number(node.x)}" y="${number(node.y)}"${anchor}${baseline}${transform}${fontSize}${fontWeight} font-family="inherit">${escapeText(node.text)}</text>`
+      return `<text${common} x="${number(node.x)}" y="${number(node.y)}"${renderAttribute('text-anchor', node.anchor)}${renderAttribute('dominant-baseline', node.baseline)}${transform}${renderAttribute('font-size', node.fontSize)}${renderAttribute('font-weight', node.fontWeight)} font-family="inherit">${escapeText(node.text)}</text>`
     }
   }
 }
