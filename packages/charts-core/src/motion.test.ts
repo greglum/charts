@@ -266,6 +266,113 @@ describe('motion timing context', () => {
       frames.restore()
     }
   })
+
+  it('counts live peers after a timing callback edits the SVG', () => {
+    const frames = installManagedFrames()
+    const container = document.createElement('div')
+    const surface = motion({ initial: false }).mount(container, () => {})
+    let seen: string[] = []
+    try {
+      for (const value of [1, 2]) {
+        seen = []
+        const scene = makeScene(['a', 'b', 'c'], value, 'bar', (context) => {
+          const { role, key, datumCount } = context
+          if (role !== 'bar') return
+          seen.push(`${key.at(-1)} of ${datumCount}`)
+          if (value === 2 && key.endsWith('a')) {
+            container.querySelector('.ts-chart__bar-y > :last-child')!.remove()
+          }
+        })
+        surface.render(scene, { ariaLabel: 'Edited' })
+      }
+      expect(seen.slice(0, 2)).toEqual(['a of 3', 'b of 2'])
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+  })
+
+  it('numbers series again when an update changes the class of a group', () => {
+    const frames = installManagedFrames()
+    const surface = mountMotion()
+    let seen: string[] = []
+    try {
+      for (const [step, first] of ['ts-chart__bar-y', 'custom'].entries()) {
+        seen = []
+        const groups = createMark(() => ({
+          id: 'groups',
+          channels: {},
+          render: () => ({
+            nodes: ['a', 'b'].map((key) => ({
+              kind: 'group' as const,
+              key,
+              className: key === 'a' ? first : 'ts-chart__bar-y',
+              children: [
+                {
+                  kind: 'rect' as const,
+                  key: `${key}:0`,
+                  x: step,
+                  y: 0,
+                  width: 1,
+                  height: 1,
+                },
+              ],
+            })),
+            points: [],
+          }),
+        }))
+        const scene = createChartScene(
+          defineChart({
+            motion: ({ key, seriesIndex }) => {
+              seen.push(`${key} ${seriesIndex}`)
+              return undefined
+            },
+            marks: [groups],
+            scales: {
+              x: { scale: scaleLinear().domain([0, 1]), axis: false },
+              y: { scale: scaleLinear().domain([0, 1]), axis: false },
+            },
+          }),
+          { width: 400, height: 200 },
+        )
+        surface.render(scene, { ariaLabel: 'Classes' })
+      }
+      expect(seen).toEqual(['a:0 0', 'b:0 0'])
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+  })
+
+  it('reads the baseline of a line after its timing callback', () => {
+    const frames = installManagedFrames()
+    const container = document.createElement('div')
+    const surface = motion().mount(container, () => {})
+    const data = [1, 2].map((value) => ({ value }))
+    const scene = createChartScene(
+      defineChart({
+        motion: () => {
+          scene.scales.y!.map = () => 50
+          return undefined
+        },
+        marks: [lineY(data, { x: 'value', y: 'value' })],
+        scales: {
+          x: { scale: scaleLinear().domain([1, 2]), axis: false },
+          y: { scale: scaleLinear().domain([0, 2]), axis: false },
+        },
+      }),
+      { width: 400, height: 200 },
+    )
+    try {
+      surface.render(scene, { ariaLabel: 'Baseline' })
+      expect(
+        container.querySelector('.ts-chart__line')!.getAttribute('transform'),
+      ).toBe('matrix(1 0 0 0 0 50)')
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+  })
 })
 
 describe('motion resize policy', () => {
