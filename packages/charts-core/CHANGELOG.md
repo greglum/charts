@@ -1,5 +1,17 @@
 # @tanstack/charts
 
+## 1.6.1
+
+### Patch Changes
+
+- [#290](https://github.com/TanStack/charts/pull/290) [`6b2e8d5`](https://github.com/TanStack/charts/commit/6b2e8d566dcae7e582ef833a0b35ab85da85a842) - Reuse running aggregates and build history on first access when all cumulative reducers are built-in strings. Avoid intermediate value arrays in rolling reductions.
+
+## 1.6.0
+
+### Minor Changes
+
+- [#165](https://github.com/TanStack/charts/pull/165) [`58f2ac9`](https://github.com/TanStack/charts/commit/58f2ac902397cafd09452f58e3d11793ec4b23ac) - Add `gridSpatialIndex` at `@tanstack/charts/spatial/grid-index`, an opt-in `spatialIndex` factory for dense point charts. It returns exactly the point a linear anchor scan returns, including the earliest-point tie and the `maxDistance` limit, and finds the nearest point center rather than testing mark shapes. Charts that do not import it do not grow.
+
 ## 1.5.1
 
 ### Patch Changes
