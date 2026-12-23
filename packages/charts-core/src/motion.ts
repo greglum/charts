@@ -192,7 +192,21 @@ type ResolvedTiming = Pick<MotionTrack, 'delay' | 'transition'> & {
   disabled: boolean
   path: ChartMotionPath
 }
-type TimingResolver = (context: ChartMotionContext) => ResolvedTiming
+interface TimingResolver {
+  (context: ChartMotionContext): ResolvedTiming
+  /**
+   * Points of a scene or of its focus layers, read once per pass and indexed
+   * by key. Set only while no application code can run during the pass: a
+   * timing callback, or an application scale, can edit the points and the SVG.
+   * Without it, every context is read live.
+   */
+  points?: Map<object, TimingPoints>
+}
+
+interface TimingPoints {
+  list: readonly ChartPoint[]
+  byKey?: ReadonlyMap<string, ChartPoint>
+}
 
 interface PlannedRollingPath {
   key: string
@@ -250,26 +264,16 @@ function createSvgMotionRuntime(
         }
         runtimes.set(context.container, runtime)
       }
-      const timing = createTimingResolver(
-        options,
-        context.scene,
-        context.transition || context.markTransitions
-          ? {
-              ...(context.transition
-                ? { default: { transition: context.transition } }
-                : {}),
-              ...(context.markTransitions
-                ? {
-                    marks: Object.fromEntries(
-                      Object.entries(context.markTransitions).map(
-                        ([markId, transition]) => [markId, { transition }],
-                      ),
-                    ),
-                  }
-                : {}),
-            }
+      const timing = createTimingResolver(options, context.scene, {
+        default: context.transition
+          ? { transition: context.transition }
           : undefined,
-      )
+        marks: Object.fromEntries(
+          Object.entries(context.markTransitions ?? {}).map(
+            ([markId, transition]) => [markId, { transition }],
+          ),
+        ),
+      })
       if (context.phase === 'update' && context.markup) {
         return reconcileMotionSvg(context, options, timing, runtime)
       }
@@ -321,13 +325,11 @@ function createSvgMotionRuntime(
       reconcileMotionElement(context.root, nextRoot, tracks, {
         scene: context.scene,
         previousScene: context.previousScene,
-        timingFor: createTimingResolver(
-          options,
-          context.scene,
-          context.transition
-            ? { default: { transition: context.transition } }
+        timingFor: createTimingResolver(options, context.scene, {
+          default: context.transition
+            ? { transition: context.transition }
             : undefined,
-        ),
+        }),
         options,
         runtime,
         pathPlans: {
@@ -1290,6 +1292,7 @@ function createBarTracks(
         point,
         horizontal,
         horizontal ? targetX : targetY + targetHeight,
+        timingFor,
       )
       const timing = timingFor({
         phase: 'enter',
@@ -1550,31 +1553,11 @@ function createCartesianPathTracks(
     })
     const horizontal = scenePathAffinity(scene, seriesKey) === 'y'
     const baseline = resolvePathBaseline(scene, horizontal)
-    const previousTransform = group.getAttribute('transform')
-    group.dataset.tsMotionRole = role
-    const apply = (values: readonly number[]) => {
-      const progress = values[0] ?? 0
-      const transform = horizontal
+    return pathEntranceTrack(group, role, timing, (progress) =>
+      horizontal
         ? `matrix(${formatNumber(progress)} 0 0 1 ${formatNumber(baseline * (1 - progress))} 0)`
-        : `matrix(1 0 0 ${formatNumber(progress)} 0 ${formatNumber(baseline * (1 - progress))})`
-      group.setAttribute(
-        'transform',
-        previousTransform ? `${previousTransform} ${transform}` : transform,
-      )
-    }
-    const cleanup = () => {
-      if (previousTransform === null) group.removeAttribute('transform')
-      else group.setAttribute('transform', previousTransform)
-      delete group.dataset.tsMotionRole
-    }
-    apply([0])
-    return {
-      ...timing,
-      values: bindMotionValues(undefined, [0], [1]),
-      apply,
-      finish: cleanup,
-      cancel: cleanup,
-    }
+        : `matrix(1 0 0 ${formatNumber(progress)} 0 ${formatNumber(baseline * (1 - progress))})`,
+    )
   })
 }
 
@@ -1610,30 +1593,43 @@ function createRadialPathTracks(
       datum: undefined,
       point: undefined,
     })
-    const previousTransform = group.getAttribute('transform')
-    group.dataset.tsMotionRole = role
-    const apply = (values: readonly number[]) => {
-      const progress = values[0] ?? 0
-      const transform = `scale(${formatNumber(progress)})`
-      group.setAttribute(
-        'transform',
-        previousTransform ? `${previousTransform} ${transform}` : transform,
-      )
-    }
-    const cleanup = () => {
-      if (previousTransform === null) group.removeAttribute('transform')
-      else group.setAttribute('transform', previousTransform)
-      delete group.dataset.tsMotionRole
-    }
-    apply([0])
-    return {
-      ...timing,
-      values: bindMotionValues(undefined, [0], [1]),
-      apply,
-      finish: cleanup,
-      cancel: cleanup,
-    }
+    return pathEntranceTrack(
+      group,
+      role,
+      timing,
+      (progress) => `scale(${formatNumber(progress)})`,
+    )
   })
+}
+
+function pathEntranceTrack(
+  group: SVGGElement,
+  role: ChartMotionRole,
+  timing: ResolvedTiming,
+  transformAt: (progress: number) => string,
+): MotionTrack {
+  const previousTransform = group.getAttribute('transform')
+  group.dataset.tsMotionRole = role
+  const apply = (values: readonly number[]) => {
+    const transform = transformAt(values[0] ?? 0)
+    group.setAttribute(
+      'transform',
+      previousTransform ? `${previousTransform} ${transform}` : transform,
+    )
+  }
+  const cleanup = () => {
+    if (previousTransform === null) group.removeAttribute('transform')
+    else group.setAttribute('transform', previousTransform)
+    delete group.dataset.tsMotionRole
+  }
+  apply([0])
+  return {
+    ...timing,
+    values: bindMotionValues(undefined, [0], [1]),
+    apply,
+    finish: cleanup,
+    cancel: cleanup,
+  }
 }
 
 function createArcTracks(
@@ -1921,7 +1917,12 @@ function createRollingPathPlans(
   for (const [key] of nextPaths) {
     const currentPath = currentPaths.get(key)
     if (!currentPath) continue
-    const motionContext = elementTimingContext(currentPath, 'update', scene)
+    const motionContext = elementTimingContext(
+      currentPath,
+      'update',
+      scene,
+      timingFor,
+    )
     if (!motionContext) continue
     const timing = timingFor(motionContext)
     if (!isRollingPathMotion(timing.path)) continue
@@ -1935,6 +1936,7 @@ function createRollingPathPlans(
             fallback: timing.path.fallback ?? 'snap',
             reason: 'missing-semantic-points',
           }
+    timingFor.points = undefined
     if (outcome.kind === 'transform') {
       outcome = {
         ...outcome,
@@ -1960,6 +1962,10 @@ function createRollingPathPlans(
     }
   }
   return { elements, points }
+}
+
+function isRollingSnap(plan: PlannedRollingPath | undefined) {
+  return plan?.outcome.kind === 'fallback' && plan.outcome.fallback === 'snap'
 }
 
 function scenePathSnapshot(
@@ -2195,7 +2201,12 @@ function addUpdateTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  let timingContext = elementTimingContext(current, 'update', context.scene)
+  let timingContext = elementTimingContext(
+    current,
+    'update',
+    context.scene,
+    context.timingFor,
+  )
   let timing: ResolvedTiming | undefined
   const pathKey = current.getAttribute('data-ts-key')
   const rolling = pathKey ? context.pathPlans.elements.get(pathKey) : undefined
@@ -2203,14 +2214,11 @@ function addUpdateTrack(
     rolling?.outcome.kind === 'transform'
       ? rolling.outcome.transform
       : undefined
-  const rollingSnap =
-    rolling?.outcome.kind === 'fallback' && rolling.outcome.fallback === 'snap'
+  const rollingSnap = isRollingSnap(rolling)
   const pointRolling = timingContext?.point
     ? context.pathPlans.points.get(pointIdentity(timingContext.point))
     : undefined
-  const pointRollingSnap =
-    pointRolling?.outcome.kind === 'fallback' &&
-    pointRolling.outcome.fallback === 'snap'
+  const pointRollingSnap = isRollingSnap(pointRolling)
   const barPath = addBarPathUpdateTrack(
     current,
     next,
@@ -2294,7 +2302,12 @@ function addUpdateTrack(
 
   if (!attributes.length) return
 
-  timingContext ??= elementTimingContext(current, 'update', context.scene)
+  timingContext ??= elementTimingContext(
+    current,
+    'update',
+    context.scene,
+    context.timingFor,
+  )
   if (!timingContext) {
     finishMotionAttributes(current, attributes)
     return
@@ -2420,7 +2433,8 @@ function addSemanticPathUpdateTrack(
   const geometry = compatiblePathGeometry(previous, target)
   if (!geometry) return false
   const resolvedContext =
-    timingContext ?? elementTimingContext(current, 'update', context.scene)
+    timingContext ??
+    elementTimingContext(current, 'update', context.scene, context.timingFor)
   if (!resolvedContext) return false
   const sourceValues = livePathGeometryValues(
     current,
@@ -2498,7 +2512,12 @@ function addEnterMotionTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  const timingContext = elementTimingContext(element, 'enter', context.scene)
+  const timingContext = elementTimingContext(
+    element,
+    'enter',
+    context.scene,
+    context.timingFor,
+  )
   if (!timingContext) return
   const timing = context.timingFor(timingContext)
   element.setAttribute('data-ts-motion-role', timingContext.role)
@@ -2558,6 +2577,7 @@ function addEnterMotionTrack(
       timingContext.point,
       horizontal,
       horizontal ? targetX : targetY + targetHeight,
+      context.timingFor,
     )
     if (element.localName === 'path' && geometry.cornerRadii) {
       const to = barPathGeometryValues(geometry)
@@ -2678,6 +2698,7 @@ function addExitMotionTrack(
     element,
     'exit',
     context.previousScene ?? context.scene,
+    context.timingFor,
   )
   if (!timingContext) {
     cleanup()
@@ -2686,10 +2707,7 @@ function addExitMotionTrack(
   const pointRolling = timingContext.point
     ? context.pathPlans.points.get(pointIdentity(timingContext.point))
     : undefined
-  if (
-    pointRolling?.outcome.kind === 'fallback' &&
-    pointRolling.outcome.fallback === 'snap'
-  ) {
+  if (isRollingSnap(pointRolling)) {
     cleanup()
     return
   }
@@ -2746,8 +2764,7 @@ function addExitMotionTrack(
       )
     }
   }
-  const target = Number(element.getAttribute('opacity') ?? 1)
-  const opacity = Number.isFinite(target) ? target : 1
+  const opacity = finiteOpacity(element.getAttribute('opacity'))
   element.setAttribute('data-ts-motion-role', timingContext.role)
   const states = elementValueStates(context.runtime, element, 'opacity', [
     opacity,
@@ -2919,18 +2936,23 @@ function elementTimingContext(
   element: Element,
   phase: ChartMotionPhase,
   scene: ChartScene,
+  timingFor: TimingResolver,
 ): ChartMotionContext | undefined {
   if (element.closest('[data-ts-focus-retarget]')) {
-    return guideOrMarkTimingContext(element, phase, scene)
+    return guideOrMarkTimingContext(element, phase, scene, timingFor)
   }
   const barGroup = element.closest<SVGGElement>(
     'g.ts-chart__bar-y, g.ts-chart__bar-x',
   )
   const lineGroup = element.closest<SVGGElement>('g.ts-chart__line')
   const group = barGroup ?? lineGroup
-  if (!group) return guideOrMarkTimingContext(element, phase, scene)
+  if (!group) return guideOrMarkTimingContext(element, phase, scene, timingFor)
   const role: ChartMotionRole = barGroup ? 'bar' : 'line'
-  const root = element.closest<SVGSVGElement>('svg')
+  // Without a callback, only an unkeyed group needs its place among the groups.
+  const root =
+    timingFor.points && group.hasAttribute('data-ts-key')
+      ? null
+      : element.closest<SVGSVGElement>('svg')
   const groups = root
     ? [
         ...root.querySelectorAll<SVGGElement>(
@@ -2946,10 +2968,15 @@ function elementTimingContext(
   const key =
     element.getAttribute('data-ts-key') ??
     (role === 'line' ? seriesKey : `${seriesKey}:0`)
-  const point = scene.points.find(
-    (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
+  const point = drawnPoint(
+    timingPoints(timingFor, scene, () => scene.points),
+    key,
   )
-  const shapes = barGroup ? barShapeElements(barGroup) : []
+  // Without a callback, only entering bars read their peers, to spread out.
+  const shapes =
+    barGroup && !(timingFor.points && phase !== 'enter')
+      ? barShapeElements(barGroup)
+      : []
   const datumIndex =
     point?.datumIndex ?? Math.max(0, shapes.indexOf(element as BarShapeElement))
   return {
@@ -2970,6 +2997,7 @@ function guideOrMarkTimingContext(
   element: Element,
   phase: ChartMotionPhase,
   scene: ChartScene,
+  timingFor: TimingResolver,
 ): ChartMotionContext | undefined {
   const key = element.getAttribute('data-ts-key')
   if (!key) return undefined
@@ -2999,16 +3027,19 @@ function guideOrMarkTimingContext(
     presentationFocusLayer &&
     !presentationFocusLayer.hasAttribute('data-ts-focus-retarget')
   ) {
-    const focusPoints = collectMotionFocusLayers(scene.nodes).flatMap(
-      (layer) => layer.focus?.points ?? [],
+    const focusPoints = timingPoints(timingFor, scene.nodes, () =>
+      collectMotionFocusLayers(scene.nodes).flatMap(
+        (layer) => layer.focus?.points ?? [],
+      ),
     )
-    const point = focusPoints.find(
-      (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
-    )
+    const point = drawnPoint(focusPoints, key)
     if (!point) return undefined
-    const markPoints = focusPoints.filter(
-      (candidate) => candidate.markId === point.markId,
-    )
+    const markPoints =
+      timingFor.points && phase !== 'enter'
+        ? []
+        : focusPoints.list.filter(
+            (candidate) => candidate.markId === point.markId,
+          )
     return {
       phase,
       role: markMotionRole(presentationFocusLayer, element),
@@ -3080,7 +3111,10 @@ function guideOrMarkTimingContext(
     : undefined
   const point = focusContext
     ? focusContext.point
-    : motionPointForKey(scene.points, key)
+    : motionPointForKey(
+        timingPoints(timingFor, scene, () => scene.points),
+        key,
+      )
   let owner = element
   const ownerParent = focusLayer ?? marks
   while (owner.parentElement && owner.parentNode !== ownerParent) {
@@ -3090,11 +3124,12 @@ function guideOrMarkTimingContext(
   const markId =
     point?.markId ?? focusContext?.markId ?? motionMarkId(scene, ownerKey)
   const role = markMotionRole(owner, element)
-  const markPoints = markId
-    ? (focusContext?.layer.focus?.points ?? scene.points).filter(
-        (candidate) => candidate.markId === markId,
-      )
-    : []
+  const markPoints =
+    markId && !(timingFor.points && phase !== 'enter')
+      ? (focusContext?.layer.focus?.points ?? scene.points).filter(
+          (candidate) => candidate.markId === markId,
+        )
+      : []
   const seriesKey = point
     ? `${point.markId}:${String(point.group ?? '')}`
     : ownerKey
@@ -3217,17 +3252,48 @@ function findSceneGroup(
   return undefined
 }
 
+function timingPoints(
+  { points }: TimingResolver,
+  owner: object,
+  read: () => readonly ChartPoint[],
+): TimingPoints {
+  let result = points?.get(owner)
+  if (!result) {
+    const list = read()
+    result = {
+      list,
+      // Reversed, so the first of several points with one key wins.
+      byKey:
+        points &&
+        new Map(list.map((point) => [point.key, point] as const).reverse()),
+    }
+    points?.set(owner, result)
+  }
+  return result
+}
+
+/** The first point with this key, or with this key before its `:dot`. */
+function drawnPoint({ list, byKey }: TimingPoints, key: string) {
+  const exact = byKey?.get(key)
+  const dotted = byKey?.get(key.replace(/:dot$/, ''))
+  // When both keys exist, the first point in scene order wins.
+  return byKey && !(exact && exact !== dotted)
+    ? dotted
+    : list.find(
+        (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
+      )
+}
+
 function motionPointForKey(
-  points: readonly ChartPoint[],
+  { list, byKey }: TimingPoints,
   key: string,
 ): ChartPoint | undefined {
+  // The whole key is the longest match there can be.
+  const exact = byKey?.get(key)
+  if (exact) return exact
   let match: ChartPoint | undefined
-  for (const point of points) {
-    if (
-      key !== point.key &&
-      key !== `${point.key}:dot` &&
-      !key.startsWith(`${point.key}:`)
-    ) {
+  for (const point of list) {
+    if (key !== point.key && !key.startsWith(`${point.key}:`)) {
       continue
     }
     if (!match || point.key.length > match.key.length) match = point
@@ -3243,30 +3309,32 @@ function markMotionRole(owner: Element, element: Element): ChartMotionRole {
     if (current === owner) break
     current = current.parentElement
   }
-  if (
-    className.includes('ts-chart__area') ||
-    className.includes('ts-chart__radial-area')
-  )
-    return 'area'
-  // Radial bars also carry the arc geometry role for inspection. Keep the
-  // authored mark role semantic when both classes are present.
-  if (className.includes('ts-chart__bar')) return 'bar'
-  if (className.includes('ts-chart__arc')) return 'arc'
-  if (className.includes('ts-chart__arrow')) return 'arrow'
-  if (className.includes('ts-chart__band')) return 'band'
-  if (className.includes('ts-chart__dot')) return 'dot'
-  if (className.includes('ts-chart__facet')) return 'facet'
-  if (className.includes('ts-chart__frame')) return 'frame'
-  if (className.includes('ts-chart__geo')) return 'geo'
-  if (className.includes('ts-chart__hexagon')) return 'hexagon'
-  if (className.includes('ts-chart__line')) return 'line'
-  if (className.includes('ts-chart__link')) return 'link'
-  if (className.includes('ts-chart__text')) return 'text'
-  if (className.includes('ts-chart__rect')) return 'rect'
-  if (className.includes('ts-chart__waffle')) return 'rect'
-  if (className.includes('ts-chart__rule')) return 'rule'
-  if (className.includes('ts-chart__tick')) return 'tick'
-  if (className.includes('ts-chart__vector')) return 'vector'
+  if (className.includes('ts-chart__radial-area')) return 'area'
+  const authored = (
+    [
+      'area',
+      // Radial bars also carry the arc geometry role for inspection. Keep the
+      // authored mark role semantic when both classes are present.
+      'bar',
+      'arc',
+      'arrow',
+      'band',
+      'dot',
+      'facet',
+      'frame',
+      'geo',
+      'hexagon',
+      'line',
+      'link',
+      'text',
+      'rect',
+      'waffle',
+      'rule',
+      'tick',
+      'vector',
+    ] as const
+  ).find((role) => className.includes('ts-chart__' + role))
+  if (authored) return authored === 'waffle' ? 'rect' : authored
   if (element.localName === 'circle') return 'dot'
   if (element.localName === 'text') return 'text'
   if (element.localName === 'rect') return 'rect'
@@ -3282,13 +3350,12 @@ function motionMarkId(scene: ChartScene, key: string): string | undefined {
     .find((guide) => key === guide.key || key.startsWith(`${guide.key}:`))
   if (focusGuide) return focusGuide.markId
   const source = motionSceneSource(scene)
-  const candidates = new Set([
+  return [
     ...scene.points.map((point) => point.markId),
     ...(source?.[1].map((mark) => mark.id) ?? []),
-  ])
-  return [...candidates]
-    .sort((left, right) => right.length - left.length)
-    .find((candidate) => key === candidate || key.startsWith(`${candidate}:`))
+  ]
+    .filter((id) => key === id || key.startsWith(`${id}:`))
+    .sort((left, right) => right.length - left.length)[0]
 }
 
 function createPresentationTracks(
@@ -3346,10 +3413,7 @@ function createPresentationTracks(
         })
         continue
       }
-      if (
-        rolling?.outcome.kind === 'fallback' &&
-        rolling.outcome.fallback === 'snap'
-      ) {
+      if (isRollingSnap(rolling)) {
         presented.set(identity, point)
         continue
       }
@@ -3367,7 +3431,7 @@ function createPresentationTracks(
       const element =
         elements.get(point.key) ?? elements.get(`${point.key}:dot`)
       const context = element
-        ? elementTimingContext(element, 'update', scene)
+        ? elementTimingContext(element, 'update', scene, timingFor)
         : undefined
       if (!context) {
         presented.set(identity, point)
@@ -3405,6 +3469,7 @@ function createPresentationTracks(
       point,
       horizontal,
       horizontal ? point.x : point.y,
+      timingFor,
     )
     const start =
       previous ??
@@ -3500,11 +3565,7 @@ function createPresentationTracks(
   for (const point of scene.points) {
     if (verticalBars.has(point.key) || horizontalBars.has(point.key)) continue
     const rolling = rollingPlans?.points.get(pointIdentity(point))
-    if (
-      rolling?.outcome.kind === 'transform' ||
-      (rolling?.outcome.kind === 'fallback' &&
-        rolling.outcome.fallback === 'snap')
-    ) {
+    if (rolling?.outcome.kind === 'transform' || isRollingSnap(rolling)) {
       continue
     }
     const pathSeriesEntry = seriesElementForPoint(point, pathGroups)
@@ -3571,10 +3632,7 @@ function createPresentationTracks(
     if (targetByIdentity.has(identity)) continue
     const rolling = rollingPlans?.points.get(identity)
     if (rolling?.outcome.kind === 'transform') continue
-    if (
-      rolling?.outcome.kind === 'fallback' &&
-      rolling.outcome.fallback === 'snap'
-    ) {
+    if (isRollingSnap(rolling)) {
       presented.delete(identity)
       runtime.points.delete(identity)
       continue
@@ -3864,7 +3922,7 @@ function createTimingResolver(
 ): TimingResolver {
   const definitions = motionDefinitions(scene)
   const cache = new Map<string, ResolvedTiming>()
-  return (context) => {
+  const timingFor: TimingResolver = (context) => {
     const key = `${context.phase}\0${context.role}\0${context.key}`
     const existing = cache.get(key)
     if (existing) return existing
@@ -3872,11 +3930,22 @@ function createTimingResolver(
     cache.set(key, timing)
     return timing
   }
+  // `overrides` holds transitions only, so it cannot add a callback.
+  if (
+    ![definitions, definitions.marks!, definitions.guides!]
+      .flatMap(Object.values)
+      .some(
+        (definition) =>
+          typeof definition === 'function' ||
+          typeof definition?.delay === 'function',
+      )
+  ) {
+    timingFor.points = new Map()
+  }
+  return timingFor
 }
 
-function motionDefinitions(
-  scene: ChartScene,
-): SceneMotionDefinitions | undefined {
+function motionDefinitions(scene: ChartScene): SceneMotionDefinitions {
   const source = motionSceneSource(scene)
   const marks: Record<string, ChartMotionDefinition<any>> = {}
   let defaultDefinition: ChartMotionDefinition<any> | undefined
@@ -3924,16 +3993,7 @@ function motionDefinitions(
     }
   }
 
-  const hasMarks = Object.keys(marks).length > 0
-  const hasGuides = Object.keys(guides).length > 0
-  if (defaultDefinition === undefined && !hasMarks && !hasGuides) {
-    return undefined
-  }
-  return {
-    ...(defaultDefinition === undefined ? {} : { default: defaultDefinition }),
-    ...(hasMarks ? { marks } : {}),
-    ...(hasGuides ? { guides } : {}),
-  }
+  return { default: defaultDefinition, marks, guides }
 }
 
 function motionSceneSource(scene: ChartScene): SceneMotionSource | undefined {
@@ -3950,6 +4010,7 @@ function resolveBarBaseline(
   point: ChartPoint | undefined,
   horizontal: boolean,
   fallback: number,
+  timingFor: TimingResolver,
 ) {
   const authored = sceneMotionEntry(scene, nodeKey)?.metadata.bar?.baseline
   if (authored !== undefined && Number.isFinite(authored)) return authored
@@ -3957,6 +4018,7 @@ function resolveBarBaseline(
   const value = horizontal ? point?.x1Value : point?.y1Value
   if (!scale || value === undefined) return fallback
   const baseline = scale.map(value)
+  timingFor.points = undefined
   return Number.isFinite(baseline) ? baseline : fallback
 }
 

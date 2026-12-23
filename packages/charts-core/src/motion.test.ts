@@ -18,6 +18,7 @@ import { renderChartSvg } from './svg'
 import { tooltip } from './tooltip'
 import { rectCornerRadiiPath } from './renderer-rect'
 import type {
+  ChartMark,
   ChartMotionContext,
   ChartMotionDefinition,
   ChartPoint,
@@ -4774,6 +4775,305 @@ describe('SVG motion', () => {
 
     surface.destroy()
     frames.restore()
+  })
+})
+
+describe('motion timing contexts', () => {
+  const values = (ids: string, y: number) =>
+    [...ids].map((id, index) => ({ id, y: y + index }))
+  const barScene = (
+    marks: readonly ChartMark<any, any, any, any, any, any, any>[],
+    definition?: ChartMotionDefinition,
+  ) =>
+    createChartScene(
+      defineChart({
+        motion: definition,
+        marks,
+        scales: {
+          x: { scale: scaleBand().domain([...'abcd']), axis: false },
+          y: { scale: scaleLinear().domain([0, 100]), axis: false },
+        },
+        pointer: false,
+      }),
+      { width: 400, height: 200 },
+    )
+  const channels = { id: 'bars', x: 'id', y: 'y', key: 'id' } as const
+
+  it.each(['definition', 'delay'] as const)(
+    'reads points again after a %s callback edits one',
+    (kind) => {
+      const seen: Array<string | undefined> = []
+      let next: ChartScene | undefined
+      const callback = ({ point }: ChartMotionContext) => {
+        seen.push(point?.key)
+        if (next) next.points[1]!.key = 'edited'
+        return undefined
+      }
+      const make = (y: number) =>
+        barScene(
+          [barY(values('ab', y), channels)],
+          kind === 'delay' ? { delay: callback } : callback,
+        )
+      const surface = motion({ initial: false }).mount(
+        document.createElement('div'),
+        () => {},
+      )
+      surface.render(make(10), { ariaLabel: 'Before' })
+      next = make(20)
+      const first = next.points[0]!.key
+      seen.length = 0
+      surface.render(next, { ariaLabel: 'After' })
+      surface.destroy()
+      expect(seen.slice(0, 2)).toEqual([first, undefined])
+    },
+  )
+
+  it('reads points and definitions again after an application scale runs', () => {
+    // A custom bar without an authored baseline takes it from the scale.
+    const make = (ids: string, definition: ChartMotionDefinition) =>
+      barScene(
+        [
+          createMark(() => ({
+            id: 'bars',
+            channels: {},
+            render: () => ({
+              nodes: [
+                {
+                  kind: 'group',
+                  key: 'bars',
+                  className: 'ts-chart__bar-y',
+                  children: values(ids, 10).map(({ id, y }, index) => ({
+                    kind: 'rect',
+                    key: id,
+                    x: index * 20,
+                    y: 100,
+                    width: 10,
+                    height: y,
+                  })),
+                },
+              ],
+              points: values(ids, 10).map((datum, index) => ({
+                key: datum.id,
+                markId: 'bars',
+                datumIndex: index,
+                datum,
+                group: null,
+                groupLabel: '',
+                x: index * 20,
+                y: 100,
+                xValue: datum.id,
+                yValue: datum.y,
+                y1Value: 0,
+                color: 'red',
+              })),
+            }),
+          })),
+        ],
+        definition,
+      )
+    const seen: Array<readonly [string, string | undefined]> = []
+    const definition: Exclude<ChartMotionDefinition, false | Function> = {}
+    const surface = motion({ initial: false }).mount(
+      document.createElement('div'),
+      () => {},
+    )
+    surface.render(make('a', definition), { ariaLabel: 'Before' })
+    const next = make('abcd', definition)
+    const scale = next.scales.y!
+    const map = scale.map
+    scale.map = (value) => {
+      next.points[2]!.key = 'edited'
+      definition.delay = ({ key, point }) => {
+        seen.push([key, point?.key])
+        return undefined
+      }
+      return map(value)
+    }
+    surface.render(next, { ariaLabel: 'After' })
+    surface.destroy()
+    expect(seen.slice(0, 2)).toEqual([
+      ['c', undefined],
+      ['d', 'd'],
+    ])
+  })
+
+  it('reads points again after a rolling path runs an application scale', () => {
+    const definition: Exclude<ChartMotionDefinition, false | Function> = {
+      path: { update: 'rolling', x: 'shift' },
+    }
+    const make = (start: number) => {
+      const rows = [0, 1, 2, 3, 4].map((step) => ({ id: start + step, y: 10 }))
+      return createChartScene(
+        defineChart({
+          motion: definition,
+          marks: [
+            areaY(rows, { id: 'area', x: 'id', y1: 0, y2: 'y', key: 'id' }),
+            lineY(rows, {
+              id: 'line',
+              x: 'id',
+              y: 'y',
+              key: 'id',
+              points: true,
+            }),
+          ],
+          scales: {
+            x: { scale: scaleLinear().domain([start + 1, start + 4]) },
+            y: { scale: scaleLinear().domain([0, 100]) },
+          },
+          guides: false,
+          clip: true,
+        }),
+        { width: 400, height: 200 },
+      )
+    }
+    const seen = new Map<string, string | undefined>()
+    const surface = motion({ initial: false }).mount(
+      document.createElement('div'),
+      () => {},
+    )
+    surface.render(make(0), { ariaLabel: 'Before' })
+    const next = make(1)
+    const dot = next.points.find(
+      ({ markId, datumIndex }) => markId === 'line' && datumIndex === 2,
+    )!
+    const { key } = dot
+    const scale = next.scales.y!
+    const map = scale.map
+    scale.map = (value) => {
+      dot.key = 'edited'
+      definition.delay = (context) => {
+        seen.set(context.key, context.point?.key)
+        return undefined
+      }
+      return map(value)
+    }
+    surface.render(next, { ariaLabel: 'After' })
+    surface.destroy()
+    expect(seen.has(`${key}:dot`)).toBe(true)
+    expect(seen.get(`${key}:dot`)).toBeUndefined()
+  })
+
+  it('draws the same frames as with a timing callback that changes nothing', () => {
+    // Each mark repeats a point key, and has a point whose key is another
+    // point's key with `:dot`. The point that supplies the index sets the delay.
+    const custom = (id: string, className: string, y: number, ids: string) =>
+      createMark(() => {
+        const rows = values(ids, y).map((datum, index) => ({
+          ...datum,
+          key: `${id}:${datum.id}${datum.id === 'c' ? ':dot' : ''}`,
+          x: index * 20,
+        }))
+        const point = (key: string, datumIndex: number) => ({
+          key,
+          markId: id,
+          datumIndex,
+          datum: null,
+          group: null,
+          groupLabel: '',
+          x: 0,
+          y,
+          xValue: 'a',
+          yValue: y,
+          color: 'red',
+        })
+        return {
+          id,
+          channels: {},
+          render: () => ({
+            nodes: [
+              {
+                kind: 'group',
+                key: id,
+                className,
+                children: rows.map(({ key, x }) => ({
+                  kind: 'rect',
+                  key,
+                  x,
+                  y: 200 - y,
+                  width: 10,
+                  height: y,
+                })),
+              },
+            ],
+            points: [
+              ...rows.map(({ key }, index) => point(key, 7 - index)),
+              ...rows.map(({ key }) => point(key.replace(':dot', ''), 1)),
+            ],
+          }),
+        }
+      })
+    const draw = (definition?: ChartMotionDefinition) => {
+      const make = (ids: string, y: number) =>
+        barScene(
+          [
+            barY(values(ids, y), channels),
+            custom('peers', 'ts-chart__bar-y', y, ids),
+            custom('marks', 'ts-chart__bar-custom', y, ids),
+            whenFocused(custom('focused', 'ts-chart__bar-custom', y, ids), {
+              match: 'x',
+            }),
+          ],
+          definition,
+        )
+      const container = document.createElement('div')
+      const surface = motion({ initial: false }).mount(container, () => {})
+      const frames = installFrames()
+      const drawn: unknown[] = []
+      const render = (scene: ChartScene, start: number) => {
+        surface.render(scene, { ariaLabel: 'Frames' })
+        for (const elapsed of [0, 120, 240]) {
+          frames.run(start + elapsed)
+          drawn.push(container.innerHTML, surface.getPresentationPoints?.())
+        }
+      }
+      surface.render(make('a', 10), { ariaLabel: 'Frames' })
+      render(make('abcd', 40), 0)
+      render(make('bd', 80), 300)
+      surface.destroy()
+      frames.restore()
+      return drawn
+    }
+    expect(draw()).toEqual(draw(() => undefined))
+  })
+
+  it('reads each point a fixed number of times when no timing callback can run', () => {
+    const readsPerBar = (count: number) => {
+      const make = (y: number) => {
+        const scene = createChartScene(
+          defineChart({
+            marks: [
+              barY(
+                Array.from({ length: count }, (_, id) => ({ id, y })),
+                channels,
+              ),
+            ],
+            scales: {
+              x: { scale: scaleLinear().domain([0, count]), axis: false },
+              y: { scale: scaleLinear().domain([0, 100]), axis: false },
+            },
+            pointer: false,
+          }),
+          { width: 400, height: 200 },
+        )
+        for (const point of scene.points) {
+          const { key } = point
+          Object.defineProperty(point, 'key', { get: () => (reads++, key) })
+        }
+        return scene
+      }
+      let reads = 0
+      const surface = motion({ initial: false }).mount(
+        document.createElement('div'),
+        () => {},
+      )
+      surface.render(make(10), { ariaLabel: 'Before' })
+      const next = make(20)
+      reads = 0
+      surface.render(next, { ariaLabel: 'After' })
+      surface.destroy()
+      return reads / count
+    }
+    expect(readsPerBar(80)).toBeCloseTo(readsPerBar(20))
   })
 })
 
