@@ -130,19 +130,7 @@ function renderNode(
         node.rotate === undefined
           ? ''
           : ` transform="rotate(${number(node.rotate)} ${number(node.x)} ${number(node.y)})"`
-      const anchor = node.anchor ? ` text-anchor="${node.anchor}"` : ''
-      const baseline = node.baseline
-        ? ` dominant-baseline="${node.baseline}"`
-        : ''
-      const fontSize =
-        node.fontSize === undefined
-          ? ''
-          : ` font-size="${number(node.fontSize)}"`
-      const fontWeight =
-        node.fontWeight === undefined
-          ? ''
-          : ` font-weight="${number(node.fontWeight)}"`
-      return `<text${common} x="${number(node.x)}" y="${number(node.y)}"${anchor}${baseline}${transform}${fontSize}${fontWeight} font-family="inherit">${escapeText(node.text)}</text>`
+      return `<text${common} x="${number(node.x)}" y="${number(node.y)}"${renderAttribute('text-anchor', node.anchor)}${renderAttribute('dominant-baseline', node.baseline)}${transform}${renderAttribute('font-size', node.fontSize)}${renderAttribute('font-weight', node.fontWeight)} font-family="inherit">${escapeText(node.text)}</text>`
     }
   }
 }
