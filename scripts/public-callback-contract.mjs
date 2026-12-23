@@ -606,12 +606,12 @@ const callbackInventory = {
   serviceMethod: [
     [
       '@tanstack/charts:src/dom-types.ts:ChartHostControlExtensionContext',
-      'setStateFocus clearTransientFocus',
+      'setStateFocus',
     ],
     ['@tanstack/charts:src/dom-types.ts:ChartHostControlExtension', 'create'],
     [
       '@tanstack/charts:src/dom-types.ts:ChartHostControlInstance',
-      'update contains passesHover destroy',
+      'update contains destroy',
     ],
     [
       '@tanstack/angular-charts:src/Chart.ts:Chart',

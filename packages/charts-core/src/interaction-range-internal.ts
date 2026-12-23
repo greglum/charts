@@ -58,3 +58,11 @@ export function resolveControlHoverPassthrough(
   }
   return hover === 'passthrough'
 }
+
+/**
+ * Clears unpinned pointer focus the way the chart does when the pointer leaves.
+ * A control that lets hover through calls this when a gesture takes over.
+ */
+export function clearPointerFocus(container: Element) {
+  container.dispatchEvent(new Event('mouseleave'))
+}

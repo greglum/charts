@@ -737,7 +737,7 @@ export function mountChartRenderer<
   }
 
   const handlePointerMove = (event: PointerEvent) => {
-    if (controlContains(event.target, !event.buttons)) {
+    if (controlContains(event.target)) {
       if (!interactionIsPinned()) {
         pointerPosition = null
         updateFocus([])
@@ -765,13 +765,18 @@ export function mountChartRenderer<
     if (
       options.definition.pointer !== false &&
       focusOwner === 'pointer' &&
+      !interactionIsPinned() &&
       !(
         view &&
         relatedTarget instanceof view.Node &&
         container.contains(relatedTarget)
       )
     ) {
-      clearTransientFocus()
+      pointerPosition = null
+      const binding = cursorBinding()
+      if (binding) cursorSession?.clearOwnedTransient()
+      else updateFocus([])
+      focusOwner = null
     }
   }
   const clearKeyboardFocus = ({ relatedTarget }: FocusEvent) => {
@@ -784,7 +789,11 @@ export function mountChartRenderer<
         container.contains(relatedTarget)
       )
     ) {
-      clearTransientFocus()
+      pointerPosition = null
+      const binding = cursorBinding()
+      if (binding) cursorSession?.clearOwnedTransient()
+      else updateFocus([])
+      focusOwner = null
     }
   }
 
@@ -814,18 +823,18 @@ export function mountChartRenderer<
   const handleClick = (event: MouseEvent) => {
     if (controlContains(event.target)) return
     if (options.definition.pointer === false) return
-    if (
-      tooltipInstance &&
-      (view
-        ? event
-            .composedPath()
-            .some(
-              (target) =>
-                target instanceof view.Node &&
-                tooltipInstance?.contains(target),
-            )
-        : tooltipInstance.contains(event.target))
-    ) {
+    const activeTooltip = tooltipInstance
+    const NodeConstructor = container.ownerDocument.defaultView?.Node
+    const originatedInTooltip = NodeConstructor
+      ? event
+          .composedPath()
+          .some(
+            (target) =>
+              target instanceof NodeConstructor &&
+              activeTooltip?.contains(target),
+          )
+      : activeTooltip?.contains(event.target)
+    if (activeTooltip && originatedInTooltip) {
       return
     }
     focusOwner = 'pointer'
@@ -870,7 +879,12 @@ export function mountChartRenderer<
   const handleKeyDown = (event: KeyboardEvent) => {
     if (controlContains(event.target)) return
     const binding = cursorBinding()
-    if (event.key === 'Escape' && (cursorSession?.getState() || pinnedKey)) {
+    if (event.key === 'Escape' && cursorSession?.getState()) {
+      event.preventDefault()
+      dismissTooltip()
+      return
+    }
+    if (event.key === 'Escape' && pinnedKey) {
       event.preventDefault()
       dismissTooltip()
       return
@@ -917,7 +931,7 @@ export function mountChartRenderer<
     updateFocus(point ? focusPointsForPoint(point) : [])
   }
   const handleFocus = (event: FocusEvent) => {
-    if (controlContains(event.target, true)) {
+    if (controlContains(event.target)) {
       if (!pinnedKey) {
         pointerPosition = null
         updateFocus([])
@@ -1137,7 +1151,6 @@ export function mountChartRenderer<
             container,
             surface: surface!,
             setStateFocus,
-            clearTransientFocus,
           }),
         }
         controlInstances.set(identity, current)
@@ -1166,14 +1179,6 @@ export function mountChartRenderer<
     )
   }
 
-  function clearTransientFocus() {
-    if (destroyed || interactionIsPinned()) return
-    pointerPosition = null
-    if (cursorBinding()) cursorSession?.clearOwnedTransient()
-    else updateFocus([])
-    focusOwner = null
-  }
-
   function destroyHostControls() {
     for (const current of controlInstances.values()) {
       current.instance.destroy()
@@ -1181,14 +1186,9 @@ export function mountChartRenderer<
     controlInstances.clear()
   }
 
-  function controlContains(target: EventTarget | null, hover?: boolean) {
-    for (const { instance } of controlInstances.values()) {
-      if (
-        instance.contains?.(target) &&
-        !(hover && instance.passesHover?.(target))
-      ) {
-        return true
-      }
+  function controlContains(target: EventTarget | null) {
+    for (const current of controlInstances.values()) {
+      if (current.instance.contains?.(target)) return true
     }
     return false
   }

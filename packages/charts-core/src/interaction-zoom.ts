@@ -3,6 +3,7 @@ import { zoom as createD3Zoom, zoomIdentity } from 'd3-zoom'
 import { createInteractionAxis } from './interaction-axis-internal'
 import type { InteractionAxis } from './interaction-axis-internal'
 import {
+  clearPointerFocus,
   cloneInteractionRange as cloneWindow,
   normalizeInteractionRange,
   resolveControlHoverPassthrough,
@@ -115,8 +116,8 @@ const defaultWheelActivation: ZoomXWheelActivation = 'focus'
 export function zoomX<TValue extends ZoomXValue>(
   options: ZoomXOptions<TValue>,
 ): ChartControl<TValue, any> {
-  const id = options.id?.trim() || defaultId
-  if (options.id !== undefined && !options.id.trim()) {
+  const id = (options.id ?? defaultId).trim()
+  if (!id) {
     throw new TypeError('zoomX id cannot be empty')
   }
   const scaleExtent = resolveScaleExtent(options.scaleExtent)
@@ -183,7 +184,6 @@ const zoomXControlExtension: ChartHostControlExtension = {
 function createZoomXControl({
   container,
   surface,
-  clearTransientFocus,
 }: Parameters<
   ChartHostControlExtension['create']
 >[0]): ChartHostControlInstance {
@@ -237,6 +237,15 @@ function createZoomXControl({
   let gestureResyncWindow: ZoomXWindow<ZoomXValue> | undefined
   let activeView: (Window & typeof globalThis) | undefined
 
+  // These run before the chart asks `contains` about the same event.
+  let idleHover = false
+  selection
+    .on('pointermove pointerrawupdate focusin', (event) => {
+      idleHover = !event.buttons
+    })
+    .on('click keydown', () => {
+      idleHover = false
+    })
   hitTarget.addEventListener('pointerdown', handlePointerDown)
   hitTarget.addEventListener('pointercancel', handlePointerCancel, true)
   hitTarget.addEventListener('focus', handleFocus)
@@ -251,16 +260,13 @@ function createZoomXControl({
       const gestureDiverged =
         gestureActive &&
         !gestureCancelled &&
-        (Boolean(
-          gestureControl &&
-          (next.width !== gestureControl.width ||
-            next.height !== gestureControl.height),
-        ) ||
-          (gestureChanged
-            ? !gestureValue || !sameWindow(next.axis, next.window, gestureValue)
-            : Boolean(
-                control && !sameWindow(next.axis, next.window, control.window),
-              )))
+        (next.width !== gestureControl!.width ||
+          next.height !== gestureControl!.height ||
+          !sameWindow(
+            next.axis,
+            next.window,
+            gestureChanged ? gestureValue! : control!.window,
+          ))
       const abortPointerGesture = gestureDiverged && gestureSource === 'pointer'
       const preserveGestureFrame =
         gestureActive &&
@@ -313,25 +319,15 @@ function createZoomXControl({
       updatePresentation()
     },
     contains(target) {
-      return (
-        (!!control?.hover && gestureActive) ||
-        root.contains(target as Node | null)
-      )
-    },
-    passesHover() {
-      return Boolean(control?.hover && !gestureActive)
+      if (control?.hover && (gestureActive || idleHover)) return gestureActive
+      return root.contains(target as Node | null)
     },
     destroy() {
       destroying = true
       clearWheel()
       if (gestureActive && gestureSource === 'pointer') endMouseGesture()
-      hitTarget.removeEventListener('pointerdown', handlePointerDown)
-      hitTarget.removeEventListener('pointercancel', handlePointerCancel, true)
-      hitTarget.removeEventListener('focus', handleFocus)
+      // Removing a focused element can blur it. No other listener can still act.
       hitTarget.removeEventListener('blur', handleBlur)
-      hitTarget.removeEventListener('wheel', observeWheel, true)
-      hitTarget.removeEventListener('wheel', handleWheel)
-      hitTarget.removeEventListener('keydown', handleKeyDown)
       selection.on('.zoom', null)
       if (active) {
         active = false
@@ -400,7 +396,7 @@ function createZoomXControl({
       wheelValue = cloneWindow(control.window)
       wheelAction = action
     }
-    const delta = normalizedWheelDelta(event, vertical ? 'y' : 'x')
+    const delta = normalizedWheelDelta(event, rawDelta)
     const next = vertical
       ? zoomWindow(control, wheelValue, anchor.x, 2 ** (delta / 240))
       : panWindow(control, wheelValue, (delta / 880) * control.bounds.width)
@@ -408,7 +404,7 @@ function createZoomXControl({
     updatePresentation()
     if (!sameWindow(control.axis, next, wheelValue)) {
       wheelValue = cloneWindow(next)
-      emit(next, {
+      emit({
         type: 'preview',
         value: next,
         origin: wheelOrigin,
@@ -430,7 +426,7 @@ function createZoomXControl({
     const value = wheelValue
     const action = wheelAction
     clearWheel()
-    emit(value, {
+    emit({
       type: 'commit',
       value,
       origin,
@@ -447,7 +443,7 @@ function createZoomXControl({
     const origin = wheelOrigin
     const action = wheelAction
     clearWheel()
-    emit(origin, {
+    emit({
       type: 'cancel',
       value: origin,
       origin,
@@ -466,51 +462,46 @@ function createZoomXControl({
 
   function handleD3Start(event: D3ZoomEvent<SVGRectElement, unknown>) {
     if (syncing || destroying || !control || !event.sourceEvent) return
+    resetGesture()
     gestureActive = true
-    gestureChanged = false
-    gestureCancelled = false
-    cancelEmitted = false
-    gestureResyncWindow = undefined
     gestureControl = control
-    gestureOrigin = cloneWindow(control.window)
-    gestureValue = cloneWindow(control.window)
+    gestureValue = gestureOrigin = cloneWindow(control.window)
     gestureSource = isTouchEvent(event.sourceEvent) ? 'touch' : 'pointer'
     gestureAction = touchCount(event.sourceEvent) > 1 ? 'zoom' : 'pan'
     activeView = eventView(event.sourceEvent)
     if (control.hover && gestureSource === 'touch') {
-      clearTransientFocus()
+      clearPointerFocus(container)
     }
   }
 
-  function canHandleZoom() {
-    return !(
+  function handleD3Zoom(event: D3ZoomEvent<SVGRectElement, unknown>) {
+    if (
       syncing ||
       destroying ||
       gestureCancelled ||
       !gestureActive ||
       !control ||
       !gestureOrigin
-    )
-  }
-
-  function handleD3Zoom(event: D3ZoomEvent<SVGRectElement, unknown>) {
-    if (!canHandleZoom()) return
-    if (touchCount(event.sourceEvent) > 1) gestureAction = 'zoom'
-    if (control!.hover) {
-      clearTransientFocus()
-      if (!canHandleZoom()) return
+    ) {
+      return
     }
-    const frame = gestureControl ?? control!
+    if (touchCount(event.sourceEvent) > 1) gestureAction = 'zoom'
+    if (control.hover) {
+      // This can update or destroy the chart, which can end the gesture.
+      clearPointerFocus(container)
+      if (gestureCancelled || !gestureActive) return
+    }
+    const frame = gestureControl ?? control
     const next = windowFromTransform(frame, event.transform)
     if (gestureValue && sameWindow(frame.axis, next, gestureValue)) return
     gestureValue = cloneWindow(next)
     gestureChanged = true
     lastAction = gestureAction
     updatePresentation()
-    emit(next, {
+    emit({
       type: 'preview',
       value: next,
-      origin: gestureOrigin!,
+      origin: gestureOrigin,
       source: gestureSource,
       action: gestureAction,
     })
@@ -541,7 +532,7 @@ function createZoomXControl({
     configureBehavior(control)
     syncTransform(control.window)
     resetGesture()
-    if (commit) emit(commit.value, { type: 'commit', ...commit })
+    if (commit) emit({ type: 'commit', ...commit })
   }
 
   function cancelGesture(source: ZoomXSource) {
@@ -564,7 +555,7 @@ function createZoomXControl({
     if (!gestureOrigin || cancelEmitted) return
     cancelEmitted = true
     const origin = gestureOrigin
-    emit(origin, {
+    emit({
       type: 'cancel',
       value: origin,
       origin,
@@ -578,10 +569,7 @@ function createZoomXControl({
     const end = select(activeView).on('mouseup.zoom') as
       ((this: Window, event: MouseEvent) => void) | undefined
     if (!end) return
-    const event = new activeView.MouseEvent('mouseup', {
-      bubbles: true,
-      cancelable: true,
-    })
+    const event = new activeView.MouseEvent('mouseup')
     Object.defineProperty(event, 'view', { value: activeView })
     end.call(activeView, event)
   }
@@ -637,7 +625,7 @@ function createZoomXControl({
     updatePresentation()
     if (sameWindow(control.axis, next, control.window)) return
     const origin = cloneWindow(control.window)
-    emit(next, {
+    emit({
       type: 'commit',
       value: next,
       origin,
@@ -669,11 +657,8 @@ function createZoomXControl({
     selection.on('dblclick.zoom', null)
   }
 
-  function emit(
-    value: ZoomXWindow<ZoomXValue>,
-    reason: ZoomXChange<ZoomXValue>,
-  ) {
-    control?.change(value, reason)
+  function emit(reason: ZoomXChange<ZoomXValue>) {
+    control?.change(reason.value, reason)
   }
 
   function updatePresentation() {
@@ -688,7 +673,7 @@ function createZoomXControl({
 }
 
 function asZoomXControl(control: ChartHostControl): ZoomXControl<ZoomXValue> {
-  if (!('kind' in control) || control.kind !== 'zoom-x') {
+  if ((control as ZoomXControl<ZoomXValue>).kind !== 'zoom-x') {
     throw new TypeError('Expected a horizontal zoom control')
   }
   return control as ZoomXControl<ZoomXValue>
@@ -797,9 +782,7 @@ function constrainPositions<TValue extends ZoomXValue>(
   let start = direction * (first - extentStart)
   let end = direction * (second - extentStart)
   if (start > end) [start, end] = [end, start]
-  const minimumSpan = Number.isFinite(scaleExtent[1])
-    ? fullSpan / scaleExtent[1]
-    : 0
+  const minimumSpan = fullSpan / scaleExtent[1]
   const maximumSpan = fullSpan / scaleExtent[0]
   let span = Math.max(minimumSpan, Math.min(maximumSpan, end - start))
   if (!Number.isFinite(span) || span <= 0) {
@@ -863,9 +846,7 @@ function assertWindowKinds<TValue extends ZoomXValue>(
 }
 
 function validValue(value: unknown): value is ZoomXValue {
-  return value instanceof Date
-    ? Number.isFinite(value.getTime())
-    : typeof value === 'number' && Number.isFinite(value)
+  return Number.isFinite(value instanceof Date ? value.getTime() : value)
 }
 
 function valueKind(value: unknown) {
@@ -945,20 +926,18 @@ function defaultFormat(value: ZoomXValue) {
   return value instanceof Date ? value.toLocaleDateString() : String(value)
 }
 
-function normalizedWheelDelta(event: WheelEvent, axis: 'x' | 'y') {
-  const value = axis === 'x' ? event.deltaX : event.deltaY
+function normalizedWheelDelta(event: WheelEvent, value: number) {
   if (event.deltaMode === 1) return value * 16
   if (event.deltaMode === 2) return value * 240
   return value
 }
 
 function isTouchEvent(event: unknown) {
-  return Boolean(event && typeof event === 'object' && 'touches' in event)
+  return Boolean((event as TouchEvent | undefined)?.touches)
 }
 
 function touchCount(event: unknown) {
-  if (!event || typeof event !== 'object' || !('touches' in event)) return 0
-  return Number((event.touches as TouchList | undefined)?.length ?? 0)
+  return (event as TouchEvent | undefined)?.touches?.length ?? 0
 }
 
 function eventView(source: unknown): (Window & typeof globalThis) | undefined {

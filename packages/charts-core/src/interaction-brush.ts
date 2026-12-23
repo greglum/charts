@@ -3,6 +3,7 @@ import { select } from 'd3-selection'
 import { createInteractionAxis } from './interaction-axis-internal'
 import type { InteractionAxis } from './interaction-axis-internal'
 import {
+  clearPointerFocus,
   cloneInteractionRange as cloneRange,
   normalizeInteractionRange as normalizeRange,
   resolveControlHoverPassthrough,
@@ -255,7 +256,6 @@ const brushXControlExtension: ChartHostControlExtension = {
 function createBrushXControl({
   container,
   surface,
-  clearTransientFocus,
 }: Parameters<
   ChartHostControlExtension['create']
 >[0]): ChartHostControlInstance {
@@ -289,6 +289,15 @@ function createBrushXControl({
   let activeView: (Window & typeof globalThis) | undefined
   let cancelledTouchRange: BrushRange<ChartValue> | undefined
   let overlay: Element | null | undefined
+  // These run before the chart asks `contains` about the same event.
+  let idleHover = false
+  select(root)
+    .on('pointermove pointerrawupdate', (event) => {
+      idleHover = !event.buttons
+    })
+    .on('click', () => {
+      idleHover = false
+    })
   const brush = createD3BrushX<unknown>()
     .touchable(true)
     .on('start.chart-brush-x', handleStart)
@@ -360,17 +369,14 @@ function createBrushXControl({
       moveTo(next.range)
     },
     contains(eventTarget) {
-      return (
-        (!!control?.hover && active) ||
-        root.contains(eventTarget as Node | null)
-      )
-    },
-    passesHover(eventTarget) {
-      return (
-        !!control?.hover &&
-        !active &&
-        (eventTarget === root || eventTarget === overlay)
-      )
+      if (
+        control?.hover &&
+        (active ||
+          (idleHover && (eventTarget === root || eventTarget === overlay)))
+      ) {
+        return active
+      }
+      return root.contains(eventTarget as Node | null)
     },
     destroy() {
       if (active) {
@@ -402,7 +408,7 @@ function createBrushXControl({
     activeInput = isTouchSource(source) ? 'touch' : 'mouse'
     activeView =
       eventView(source) ?? container.ownerDocument.defaultView ?? undefined
-    if (control.hover) clearTransientFocus()
+    if (control.hover) clearPointerFocus(container)
   }
 
   function handleBrush(event: D3BrushEvent<unknown>) {

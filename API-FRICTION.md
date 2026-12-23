@@ -9499,4 +9499,9 @@ Each entry records:
 - Friction: `brushX` and `zoomX` capture idle hover, so a consumer dashboard
   lost point tooltips on that plot.
 - Decision: add opt-in `hover: 'passthrough'`; `capture` stays the default.
+  The two controls own it, so charts without them ship no extra code. The
+  host's `contains` hook receives a target but no event, so each control notes
+  the event type first. It clears pointer focus with a `mouseleave` on the
+  container. Focus that the application set, or a key set with
+  `pointer: false`, waits for the first move.
 - Verification: brush and zoom tests cover both modes.

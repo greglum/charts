@@ -2,6 +2,7 @@ import { scaleLinear, scaleUtc } from 'd3-scale'
 import { describe, expect, it, vi } from 'vitest'
 import { dot } from './dot'
 import { mountChart } from './dom'
+import { brushX } from './interaction-brush'
 import {
   zoomX,
   type ZoomXChange,
@@ -11,6 +12,7 @@ import {
 import { controlledSignal } from './interaction-signal'
 import { createChartScene, defineChart } from './scene'
 import { renderChartSvg } from './svg'
+import { tooltip } from './tooltip'
 import type { ChartHost, ChartHostOptions } from './dom-types'
 
 const numericRows = [
@@ -1129,7 +1131,104 @@ describe('zoomX', () => {
     container.remove()
   })
 
+  it.each([
+    ['brush', 'pointermove'],
+    ['brush', 'pointerrawupdate'],
+    ['zoom', 'pointermove'],
+    ['zoom', 'pointerrawupdate'],
+  ] as const)(
+    'passes only idle hover through a passthrough %s on %s',
+    async (kind, pointerEvent) => {
+      // d3 swallows clicks on the window for one task after an earlier drag.
+      await new Promise((resolve) => setTimeout(resolve))
+      vi.stubGlobal('onpointerrawupdate', null)
+      const container = document.createElement('div')
+      document.body.append(container)
+      const range = controlledSignal({ start: 0, end: 10 }, () => {})
+      const focusChanges: Array<string | null> = []
+      const onSelect = vi.fn()
+      const host = mountChart(container, {
+        definition: defineChart({
+          marks: [
+            dot(
+              [
+                { x: 2, y: 5 },
+                { x: 8, y: 5 },
+              ],
+              { x: 'x', y: 'y' },
+            ),
+          ],
+          scales: {
+            x: { scale: scaleLinear().domain([0, 10]) },
+            y: { scale: scaleLinear().domain([0, 10]) },
+          },
+          pointerEvent,
+          tooltip: { use: tooltip, sticky: true },
+          controls: [
+            kind === 'zoom'
+              ? zoomX({
+                  id: 'window',
+                  window: range,
+                  extent: [0, 10],
+                  hover: 'passthrough',
+                })
+              : brushX({
+                  id: 'window',
+                  range: controlledSignal({ start: 0, end: 0 }, () => {}),
+                  keyboard: false,
+                  hover: 'passthrough',
+                }),
+          ],
+        }),
+        width: 480,
+        height: 240,
+        ariaLabel: 'Event routing',
+        onFocusChange: (point) => focusChanges.push(point?.key ?? null),
+        onSelect,
+      })
+      mockBounds(container.querySelector('svg.ts-chart')!, 480, 240)
+      const target = container.querySelector<SVGElement>(
+        '[data-chart-brush="window"] .overlay, [data-chart-zoom-surface="window"]',
+      )!
+      const point = host.getScene().points[0]!
+      const send = (type: string, buttons = 0) =>
+        target.dispatchEvent(mouse(type, point.x, point.y, buttons))
+
+      send(pointerEvent)
+      expect(focusChanges).toEqual([point.key])
+      // Assistive technology can click without pressing a pointer first.
+      const click = vi.fn()
+      container.addEventListener('click', click, { once: true })
+      send('click')
+      expect(click).toHaveBeenCalledOnce()
+      expect(onSelect).not.toHaveBeenCalled()
+      if (kind === 'zoom') {
+        target.focus()
+        send(pointerEvent)
+        target.dispatchEvent(key('End'))
+        expect(focusChanges).toEqual([point.key])
+      }
+      send(pointerEvent, 2)
+      expect(focusChanges).toEqual([point.key, null])
+
+      host.interaction.setControlledFocus(point, { pinned: true })
+      focusChanges.length = 0
+      send('pointerdown', 1)
+      send('mousedown', 1)
+      window.dispatchEvent(mouse('mousemove', point.x + 40, point.y, 1))
+      window.dispatchEvent(mouse('mouseup', point.x + 40, point.y))
+      expect(focusChanges).toEqual([])
+
+      host.destroy()
+      container.remove()
+      vi.unstubAllGlobals()
+    },
+  )
+
   it('guards passthrough pan against synchronous resize or window replacement during focus clear', () => {
+    // jsdom reports a listener error here instead of throwing from dispatch.
+    const onError = vi.fn()
+    window.addEventListener('error', onError)
     const rows = [
       { x: 2, y: 5 },
       { x: 8, y: 5 },
@@ -1190,9 +1289,8 @@ describe('zoomX', () => {
       target.dispatchEvent(mouse('pointermove', point!.x, point!.y))
       target.dispatchEvent(mouse('pointerdown', point!.x, point!.y))
       target.dispatchEvent(mouse('mousedown', point!.x, point!.y))
-      expect(() =>
-        window.dispatchEvent(mouse('mousemove', point!.x + 40, point!.y, 1)),
-      ).not.toThrow()
+      window.dispatchEvent(mouse('mousemove', point!.x + 40, point!.y, 1))
+      expect(onError).not.toHaveBeenCalled()
       expect(calls).toEqual([])
       if (mode === 'replace') {
         expect(accepted).toEqual({ start: 4, end: 9 })
@@ -1202,6 +1300,7 @@ describe('zoomX', () => {
       host.destroy()
       container.remove()
     }
+    window.removeEventListener('error', onError)
   })
 
   it('previews and commits mouse pan, then rolls a later pan back on Escape', () => {

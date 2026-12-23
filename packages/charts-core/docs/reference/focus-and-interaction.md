@@ -631,7 +631,9 @@ With `passthrough`, idle hover over the blank plot area resolves chart point
 focus and the tooltip. The selection and handles keep capturing hover, and an
 active pointer or touch drag clears point focus until the next idle hover.
 Presses, clicks, and keyboard input stay with the brush, so a click never
-also selects a point. `zoomX` accepts the same option. The
+also selects a point. To clear focus, the control dispatches a `mouseleave`
+event on the chart container, so a listener there can run at the start of a
+gesture. `zoomX` accepts the same option. The
 application still owns fixed-window expansion, validation, linked-view layout,
 status text, persistence, and any native semantic control.
 
