@@ -165,6 +165,109 @@ describe('presentation subscriber re-entry', () => {
   )
 })
 
+describe('motion timing context', () => {
+  const makeScene = (
+    ids: readonly string[],
+    value: number,
+    mark: 'bar' | 'dot' | 'tick',
+    onTiming?: (context: ChartMotionContext) => void,
+  ) => {
+    const data = ids.map((id) => ({ id, value }))
+    const channels = { x: 'id', y: 'value', key: 'id' } as const
+    return createChartScene(
+      defineChart({
+        motion: (context) => {
+          onTiming?.(context)
+          return { transition: { type: 'tween', duration: 100 } }
+        },
+        marks: [mark === 'dot' ? dot(data, channels) : barY(data, channels)],
+        scales: {
+          x: { scale: scaleBand<string>().domain(ids), axis: false },
+          y: {
+            scale: scaleLinear().domain([0, ids.length + value]),
+            axis: { ticks: { count: mark === 'tick' ? ids.length : 2 } },
+          },
+        },
+      }),
+      { width: 400, height: 200 },
+    )
+  }
+  const mountMotion = () =>
+    motion({ initial: false }).mount(document.createElement('div'), () => {})
+
+  it.each(['bar', 'dot', 'tick'] as const)(
+    'reads points and peers in linear time for %s elements',
+    (mark) => {
+      const frames = installManagedFrames()
+      let reads = 0
+      const query = Element.prototype.querySelectorAll
+      const queries = vi
+        .spyOn(Element.prototype, 'querySelectorAll')
+        .mockImplementation(function (this: Element, selector: string) {
+          const found = query.call(this, selector)
+          reads += found.length
+          return found
+        })
+      const cost = (before: number, after: number) => {
+        const surface = mountMotion()
+        const [first, next] = [before, after].map((count, step) => {
+          const ids = Array.from({ length: count }, (_, index) => `${index}`)
+          const scene = makeScene(ids, step + 1, mark)
+          for (const point of scene.points) {
+            const { key } = point
+            Object.defineProperty(point, 'key', { get: () => (reads++, key) })
+          }
+          return scene
+        })
+        surface.render(first!, { ariaLabel: 'Cost' })
+        reads = 0
+        surface.render(next!, { ariaLabel: 'Cost' })
+        surface.destroy()
+        return reads
+      }
+      try {
+        // Twice the elements may cost about twice the reads, not four times.
+        expect.soft(cost(80, 80) / cost(40, 40), 'update').toBeLessThan(2.5)
+        expect.soft(cost(1, 80) / cost(1, 40), 'enter').toBeLessThan(2.5)
+        expect.soft(cost(80, 1) / cost(40, 1), 'exit').toBeLessThan(2.5)
+      } finally {
+        queries.mockRestore()
+        frames.restore()
+      }
+    },
+  )
+
+  it('counts live peers after a timing callback renders again', () => {
+    const frames = installManagedFrames()
+    const surface = mountMotion()
+    let nested: (() => void) | undefined
+    let seen: string[] = []
+    const render = (ids: string, value: number) => {
+      const scene = makeScene([...ids], value, 'bar', (context) => {
+        const { phase, role, key, datumCount } = context
+        if (role !== 'bar') return
+        seen.push(`${phase} ${key.at(-1)} of ${datumCount}`)
+        if (key.endsWith('c')) nested?.()
+      })
+      surface.render(scene, { ariaLabel: 'Nested' })
+    }
+    try {
+      render('ab', 1)
+      nested = () => {
+        nested = undefined
+        render('abxyz', 3)
+        seen = []
+      }
+      render('abcde', 2)
+      // The nested render left a, b, c, x, y and z in the group.
+      expect(seen).toEqual(['enter d of 7', 'enter e of 8'])
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+  })
+})
+
 describe('motion resize policy', () => {
   it.each([false, true])(
     'handles a resize during entrance with resize: %s',

@@ -212,6 +212,8 @@ const defaultStaggerRatio = 0.4
 const defaultEasing = cubicBezier(0.85, 0, 0.15, 1)
 const springSafetyLimit = 10_000
 let clipId = 0
+// Counts renders and focus paints, either of which can change the live SVG.
+let renderCount = 0
 
 function createSvgMotionDriver<TDatum = unknown>(
   options: ChartMotionOptions = {},
@@ -963,6 +965,7 @@ function createMotionSvgChartRenderer<
         nextScene: ChartScene<TDatum, TXValue, TYValue>,
         options: ChartSurfaceRenderOptions,
       ) {
+        renderCount += 1
         const previousScene = scene
         const initial = previousScene === undefined
         const resized = Boolean(
@@ -1094,6 +1097,7 @@ function createMotionSvgChartRenderer<
         supportsStateFocus: true,
         paintFocus(focus, pointer, cursor, options) {
           if (!scene || !renderOptions) return
+          renderCount += 1
           desiredStateFocus = {
             focus,
             pointer: pointer ?? null,
@@ -1272,7 +1276,7 @@ function createBarTracks(
 
   groups.forEach((group, seriesIndex) => {
     const horizontal = group.classList.contains('ts-chart__bar-x')
-    const shapes = barShapeElements(group)
+    const shapes = [...group.children].filter(isBarShapeElement)
     const seriesKey =
       group.getAttribute('data-ts-key') ?? `series:${seriesIndex}`
 
@@ -1282,15 +1286,6 @@ function createBarTracks(
       const point = points.get(key)
       const geometry = barShapeGeometry(shape, scene)
       if (!geometry) return
-      const { x: targetX, y: targetY } = geometry
-      const { width: targetWidth, height: targetHeight } = geometry
-      const baseline = resolveBarBaseline(
-        scene,
-        key,
-        point,
-        horizontal,
-        horizontal ? targetX : targetY + targetHeight,
-      )
       const timing = timingFor({
         phase: 'enter',
         role: 'bar',
@@ -1305,52 +1300,75 @@ function createBarTracks(
       })
 
       shape.dataset.tsMotionRole = 'bar'
-      if (shape.localName === 'path' && geometry.cornerRadii) {
-        const to = barPathGeometryValues(geometry)
-        const from = barPathEntranceValues(to, horizontal, baseline)
-        const states = elementValueStates(runtime, shape, 'bar-geometry', from)
-        const apply = (values: readonly number[]) => {
-          applyBarPathGeometry(shape, values)
-        }
-        const finish = () => {
-          finishBarShapeGeometry(shape, geometry)
-          delete shape.dataset.tsMotionRole
-        }
-        apply(from)
-        tracks.push({
-          ...timing,
-          values: bindMotionValues(states, from, to),
-          apply,
-          finish,
-          cancel: () => delete shape.dataset.tsMotionRole,
-        })
-        return
-      }
-      const names = horizontal ? ['x', 'width'] : ['y', 'height']
-      const from = [baseline, 0]
-      const to = horizontal ? [targetX, targetWidth] : [targetY, targetHeight]
-      const states = names.flatMap((name, index) =>
-        elementValueStates(runtime, shape, name, [from[index] ?? 0]),
+      tracks.push(
+        barEntranceTrack(shape, geometry, {
+          scene,
+          key,
+          point,
+          horizontal,
+          timing,
+          runtime,
+        }),
       )
-      const apply = (values: readonly number[]) => {
-        applyBarShapeGeometry(shape, geometry, horizontal, values)
-      }
-      const finish = () => {
-        finishBarShapeGeometry(shape, geometry)
-        delete shape.dataset.tsMotionRole
-      }
-      apply(from)
-      tracks.push({
-        ...timing,
-        values: bindMotionValues(states, from, to),
-        apply,
-        finish,
-        cancel: () => delete shape.dataset.tsMotionRole,
-      })
     })
   })
 
   return tracks
+}
+
+function barEntranceTrack(
+  shape: BarShapeElement,
+  geometry: BarShapeGeometry,
+  options: {
+    scene: ChartScene
+    key: string
+    point: ChartPoint | undefined
+    horizontal: boolean
+    timing: ResolvedTiming
+    runtime: MotionRuntime
+  },
+): MotionTrack {
+  const { scene, key, point, horizontal, timing, runtime } = options
+  const { x, y, width, height } = geometry
+  const baseline = resolveBarBaseline(
+    scene,
+    key,
+    point,
+    horizontal,
+    horizontal ? x : y + height,
+  )
+  let from: number[]
+  let to: number[]
+  let states: MotionValueState[]
+  let apply: (values: readonly number[]) => void
+  if (shape.localName === 'path' && geometry.cornerRadii) {
+    const target = barPathGeometryValues(geometry)
+    from = barPathEntranceValues(target, horizontal, baseline)
+    to = target
+    states = elementValueStates(runtime, shape, 'bar-geometry', from)
+    apply = (values) => applyBarPathGeometry(shape, values)
+  } else {
+    from = [baseline, 0]
+    to = horizontal ? [x, width] : [y, height]
+    states = (horizontal ? ['x', 'width'] : ['y', 'height']).flatMap(
+      (name, index) =>
+        elementValueStates(runtime, shape, name, [from[index] ?? 0]),
+    )
+    apply = (values) =>
+      applyBarShapeGeometry(shape, geometry, horizontal, values)
+  }
+  const cancel = () => shape.removeAttribute('data-ts-motion-role')
+  apply(from)
+  return {
+    ...timing,
+    values: bindMotionValues(states, from, to),
+    apply,
+    finish() {
+      finishBarShapeGeometry(shape, geometry)
+      cancel()
+    },
+    cancel,
+  }
 }
 
 type BarShapeElement = SVGRectElement | SVGPathElement
@@ -1430,10 +1448,6 @@ function applyBarPathGeometry(
       cornerRadii,
     ),
   )
-}
-
-function barShapeElements(group: SVGGElement): BarShapeElement[] {
-  return [...group.children].filter(isBarShapeElement)
 }
 
 function isBarShapeElement(element: Element): element is BarShapeElement {
@@ -1536,45 +1550,20 @@ function createCartesianPathTracks(
       : 'line'
     const seriesKey =
       group.getAttribute('data-ts-key') ?? `${role}:${seriesIndex}`
-    const timing = timingFor({
-      phase: 'enter',
-      role,
-      key: seriesKey,
-      markId: motionMarkId(scene, seriesKey),
-      seriesKey,
-      seriesIndex,
-      datumIndex: 0,
-      datumCount: 1,
-      datum: undefined,
-      point: undefined,
-    })
     const horizontal = scenePathAffinity(scene, seriesKey) === 'y'
     const baseline = resolvePathBaseline(scene, horizontal)
-    const previousTransform = group.getAttribute('transform')
-    group.dataset.tsMotionRole = role
-    const apply = (values: readonly number[]) => {
-      const progress = values[0] ?? 0
-      const transform = horizontal
-        ? `matrix(${formatNumber(progress)} 0 0 1 ${formatNumber(baseline * (1 - progress))} 0)`
-        : `matrix(1 0 0 ${formatNumber(progress)} 0 ${formatNumber(baseline * (1 - progress))})`
-      group.setAttribute(
-        'transform',
-        previousTransform ? `${previousTransform} ${transform}` : transform,
-      )
-    }
-    const cleanup = () => {
-      if (previousTransform === null) group.removeAttribute('transform')
-      else group.setAttribute('transform', previousTransform)
-      delete group.dataset.tsMotionRole
-    }
-    apply([0])
-    return {
-      ...timing,
-      values: bindMotionValues(undefined, [0], [1]),
-      apply,
-      finish: cleanup,
-      cancel: cleanup,
-    }
+    return pathEntranceTrack(
+      group,
+      role,
+      seriesKey,
+      seriesIndex,
+      scene,
+      timingFor,
+      (progress) =>
+        horizontal
+          ? `matrix(${formatNumber(progress)} 0 0 1 ${formatNumber(baseline * (1 - progress))} 0)`
+          : `matrix(1 0 0 ${formatNumber(progress)} 0 ${formatNumber(baseline * (1 - progress))})`,
+    )
   })
 }
 
@@ -1598,42 +1587,61 @@ function createRadialPathTracks(
         : 'line'
     const seriesKey =
       group.getAttribute('data-ts-key') ?? `${role}:${seriesIndex}`
-    const timing = timingFor({
-      phase: 'enter',
+    return pathEntranceTrack(
+      group,
       role,
-      key: seriesKey,
-      markId: motionMarkId(scene, seriesKey),
       seriesKey,
       seriesIndex,
-      datumIndex: 0,
-      datumCount: 1,
-      datum: undefined,
-      point: undefined,
-    })
-    const previousTransform = group.getAttribute('transform')
-    group.dataset.tsMotionRole = role
-    const apply = (values: readonly number[]) => {
-      const progress = values[0] ?? 0
-      const transform = `scale(${formatNumber(progress)})`
-      group.setAttribute(
-        'transform',
-        previousTransform ? `${previousTransform} ${transform}` : transform,
-      )
-    }
-    const cleanup = () => {
-      if (previousTransform === null) group.removeAttribute('transform')
-      else group.setAttribute('transform', previousTransform)
-      delete group.dataset.tsMotionRole
-    }
-    apply([0])
-    return {
-      ...timing,
-      values: bindMotionValues(undefined, [0], [1]),
-      apply,
-      finish: cleanup,
-      cancel: cleanup,
-    }
+      scene,
+      timingFor,
+      (progress) => `scale(${formatNumber(progress)})`,
+    )
   })
+}
+
+function pathEntranceTrack(
+  group: SVGGElement,
+  role: ChartMotionRole,
+  seriesKey: string,
+  seriesIndex: number,
+  scene: ChartScene,
+  timingFor: TimingResolver,
+  transformAt: (progress: number) => string,
+): MotionTrack {
+  const timing = timingFor({
+    phase: 'enter',
+    role,
+    key: seriesKey,
+    markId: motionMarkId(scene, seriesKey),
+    seriesKey,
+    seriesIndex,
+    datumIndex: 0,
+    datumCount: 1,
+    datum: undefined,
+    point: undefined,
+  })
+  const previousTransform = group.getAttribute('transform')
+  group.dataset.tsMotionRole = role
+  const apply = (values: readonly number[]) => {
+    const transform = transformAt(values[0] ?? 0)
+    group.setAttribute(
+      'transform',
+      previousTransform ? `${previousTransform} ${transform}` : transform,
+    )
+  }
+  const cleanup = () => {
+    if (previousTransform === null) group.removeAttribute('transform')
+    else group.setAttribute('transform', previousTransform)
+    delete group.dataset.tsMotionRole
+  }
+  apply([0])
+  return {
+    ...timing,
+    values: bindMotionValues(undefined, [0], [1]),
+    apply,
+    finish: cleanup,
+    cancel: cleanup,
+  }
 }
 
 function createArcTracks(
@@ -1872,6 +1880,8 @@ function reconcileMotionSvg(
     options,
     runtime,
     pathPlans,
+    render: renderCount,
+    peers: {},
   })
   const root = currentRoot as SVGSVGElement
   const presentation = createPresentationTracks(
@@ -1890,7 +1900,20 @@ function reconcileMotionSvg(
   })
 }
 
-interface MotionReconcileContext {
+interface MotionPeer {
+  element: Element
+  index: number
+  live: Set<Element>
+}
+
+interface MotionPass {
+  /** `renderCount` when the pass started. */
+  render?: number
+  /** The last peer the pass read from each set. */
+  peers?: Record<string, MotionPeer>
+}
+
+interface MotionReconcileContext extends MotionPass {
   scene: ChartScene
   previousScene?: ChartScene
   timingFor: TimingResolver
@@ -1909,6 +1932,7 @@ function createRollingPathPlans(
   const elements = new Map<string, PlannedRollingPath>()
   const points = new Map<string, PlannedRollingPath>()
   if (!previousScene) return { elements, points }
+  const pass: MotionPass = { render: renderCount, peers: {} }
 
   const currentPaths = keyedElementMap(
     currentRoot,
@@ -1921,7 +1945,12 @@ function createRollingPathPlans(
   for (const [key] of nextPaths) {
     const currentPath = currentPaths.get(key)
     if (!currentPath) continue
-    const motionContext = elementTimingContext(currentPath, 'update', scene)
+    const motionContext = elementTimingContext(
+      currentPath,
+      'update',
+      scene,
+      pass,
+    )
     if (!motionContext) continue
     const timing = timingFor(motionContext)
     if (!isRollingPathMotion(timing.path)) continue
@@ -1960,6 +1989,10 @@ function createRollingPathPlans(
     }
   }
   return { elements, points }
+}
+
+function isRollingSnap(plan: PlannedRollingPath | undefined) {
+  return plan?.outcome.kind === 'fallback' && plan.outcome.fallback === 'snap'
 }
 
 function scenePathSnapshot(
@@ -2015,14 +2048,7 @@ interface SceneNodeContext {
   clipped: boolean
 }
 
-const sceneNodeContextsCache = new WeakMap<
-  ChartScene,
-  ReadonlyMap<string, SceneNodeContext>
->()
-
-function sceneNodeContexts(scene: ChartScene) {
-  const cached = sceneNodeContextsCache.get(scene)
-  if (cached) return cached
+const sceneNodeContexts = memoize((scene: ChartScene) => {
   const contexts = new Map<string, SceneNodeContext>()
   const visit = (
     nodes: readonly SceneNode[],
@@ -2045,9 +2071,8 @@ function sceneNodeContexts(scene: ChartScene) {
     }
   }
   visit(scene.nodes)
-  sceneNodeContextsCache.set(scene, contexts)
   return contexts
-}
+})
 
 function sceneNodeContext(scene: ChartScene, key: string) {
   return sceneNodeContexts(scene).get(key)
@@ -2171,7 +2196,8 @@ function reconcileMotionElement(
       matched.localName === nextChild.localName
     ) {
       rendered = matched
-      unmatched.delete(matched)
+      // A repeated key matches one element twice and moves it past its peers.
+      if (!unmatched.delete(matched)) context.peers = {}
       if (rendered !== cursor) current.insertBefore(rendered, cursor)
       reconcileMotionElement(rendered, nextChild, tracks, context)
     } else {
@@ -2195,7 +2221,12 @@ function addUpdateTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  let timingContext = elementTimingContext(current, 'update', context.scene)
+  let timingContext = elementTimingContext(
+    current,
+    'update',
+    context.scene,
+    context,
+  )
   let timing: ResolvedTiming | undefined
   const pathKey = current.getAttribute('data-ts-key')
   const rolling = pathKey ? context.pathPlans.elements.get(pathKey) : undefined
@@ -2203,14 +2234,11 @@ function addUpdateTrack(
     rolling?.outcome.kind === 'transform'
       ? rolling.outcome.transform
       : undefined
-  const rollingSnap =
-    rolling?.outcome.kind === 'fallback' && rolling.outcome.fallback === 'snap'
+  const rollingSnap = isRollingSnap(rolling)
   const pointRolling = timingContext?.point
     ? context.pathPlans.points.get(pointIdentity(timingContext.point))
     : undefined
-  const pointRollingSnap =
-    pointRolling?.outcome.kind === 'fallback' &&
-    pointRolling.outcome.fallback === 'snap'
+  const pointRollingSnap = isRollingSnap(pointRolling)
   const barPath = addBarPathUpdateTrack(
     current,
     next,
@@ -2294,7 +2322,12 @@ function addUpdateTrack(
 
   if (!attributes.length) return
 
-  timingContext ??= elementTimingContext(current, 'update', context.scene)
+  timingContext ??= elementTimingContext(
+    current,
+    'update',
+    context.scene,
+    context,
+  )
   if (!timingContext) {
     finishMotionAttributes(current, attributes)
     return
@@ -2418,23 +2451,20 @@ function addSemanticPathUpdateTrack(
   const previous = sceneMotionEntry(context.previousScene, key)?.metadata.path
   const target = sceneMotionEntry(context.scene, key)?.metadata.path
   const geometry = compatiblePathGeometry(previous, target)
-  if (!geometry) return false
-  const resolvedContext =
-    timingContext ?? elementTimingContext(current, 'update', context.scene)
-  if (!resolvedContext) return false
+  if (!geometry || !timingContext) return false
   const sourceValues = livePathGeometryValues(
     current,
     geometry.source,
     context.runtime,
   )
-  current.setAttribute('data-ts-motion-role', resolvedContext.role)
+  current.setAttribute('data-ts-motion-role', timingContext.role)
   tracks.push(
     semanticPathTrack({
       element: current,
       sourceValues,
       target: geometry.target,
       targetPath,
-      timing: context.timingFor(resolvedContext),
+      timing: context.timingFor(timingContext),
       runtime: context.runtime,
       finish() {
         current.removeAttribute('data-ts-motion-role')
@@ -2498,7 +2528,12 @@ function addEnterMotionTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  const timingContext = elementTimingContext(element, 'enter', context.scene)
+  const timingContext = elementTimingContext(
+    element,
+    'enter',
+    context.scene,
+    context,
+  )
   if (!timingContext) return
   const timing = context.timingFor(timingContext)
   element.setAttribute('data-ts-motion-role', timingContext.role)
@@ -2550,64 +2585,16 @@ function addEnterMotionTrack(
       element.removeAttribute('data-ts-motion-role')
       return
     }
-    const { x: targetX, y: targetY } = geometry
-    const { width: targetWidth, height: targetHeight } = geometry
-    const baseline = resolveBarBaseline(
-      context.scene,
-      timingContext.key,
-      timingContext.point,
-      horizontal,
-      horizontal ? targetX : targetY + targetHeight,
+    tracks.push(
+      barEntranceTrack(element, geometry, {
+        scene: context.scene,
+        key: timingContext.key,
+        point: timingContext.point,
+        horizontal,
+        timing,
+        runtime: context.runtime,
+      }),
     )
-    if (element.localName === 'path' && geometry.cornerRadii) {
-      const to = barPathGeometryValues(geometry)
-      const from = barPathEntranceValues(to, horizontal, baseline)
-      const states = elementValueStates(
-        context.runtime,
-        element,
-        'bar-geometry',
-        from,
-      )
-      const apply = (values: readonly number[]) => {
-        applyBarPathGeometry(element, values)
-      }
-      apply(from)
-      tracks.push({
-        ...timing,
-        values: bindMotionValues(states, from, to),
-        apply,
-        finish() {
-          finishBarShapeGeometry(element, geometry)
-          element.removeAttribute('data-ts-motion-role')
-        },
-        cancel() {
-          element.removeAttribute('data-ts-motion-role')
-        },
-      })
-      return
-    }
-    const names = horizontal ? ['x', 'width'] : ['y', 'height']
-    const from = [baseline, 0]
-    const to = horizontal ? [targetX, targetWidth] : [targetY, targetHeight]
-    const states = names.flatMap((name, index) =>
-      elementValueStates(context.runtime, element, name, [from[index] ?? 0]),
-    )
-    const apply = (values: readonly number[]) => {
-      applyBarShapeGeometry(element, geometry, horizontal, values)
-    }
-    apply(from)
-    tracks.push({
-      ...timing,
-      values: bindMotionValues(states, from, to),
-      apply,
-      finish() {
-        finishBarShapeGeometry(element, geometry)
-        element.removeAttribute('data-ts-motion-role')
-      },
-      cancel() {
-        element.removeAttribute('data-ts-motion-role')
-      },
-    })
     return
   }
 
@@ -2678,6 +2665,7 @@ function addExitMotionTrack(
     element,
     'exit',
     context.previousScene ?? context.scene,
+    context,
   )
   if (!timingContext) {
     cleanup()
@@ -2686,10 +2674,7 @@ function addExitMotionTrack(
   const pointRolling = timingContext.point
     ? context.pathPlans.points.get(pointIdentity(timingContext.point))
     : undefined
-  if (
-    pointRolling?.outcome.kind === 'fallback' &&
-    pointRolling.outcome.fallback === 'snap'
-  ) {
+  if (isRollingSnap(pointRolling)) {
     cleanup()
     return
   }
@@ -2746,8 +2731,7 @@ function addExitMotionTrack(
       )
     }
   }
-  const target = Number(element.getAttribute('opacity') ?? 1)
-  const opacity = Number.isFinite(target) ? target : 1
+  const opacity = finiteOpacity(element.getAttribute('opacity'))
   element.setAttribute('data-ts-motion-role', timingContext.role)
   const states = elementValueStates(context.runtime, element, 'opacity', [
     opacity,
@@ -2837,19 +2821,41 @@ interface SceneMotionEntry {
   metadata: SceneMotionMetadata
 }
 
-interface SceneMotionEntryIndex {
-  entries: readonly SceneMotionEntry[]
-  byKey: ReadonlyMap<string, SceneMotionEntry>
+/** Derives a value once from each immutable source object. */
+function memoize<TSource extends object, TValue extends object>(
+  derive: (source: TSource) => TValue,
+) {
+  const cache = new WeakMap<TSource, TValue>()
+  return (source: TSource) => {
+    let value = cache.get(source)
+    if (!value) cache.set(source, (value = derive(source)))
+    return value
+  }
 }
 
-const sceneMotionEntryIndexCache = new WeakMap<
-  ChartScene,
-  SceneMotionEntryIndex
->()
+const motionPointIndex = memoize((points: readonly ChartPoint[]) => {
+  const byKey = new Map<string, ChartPoint>()
+  // A line dot carries its point key plus `:dot`. The first point wins.
+  const byElementKey = new Map<string, ChartPoint>()
+  const counts = new Map<string, number>()
+  for (const point of points) {
+    const { key, markId } = point
+    if (!byKey.has(key)) byKey.set(key, point)
+    for (const elementKey of [key, `${key}:dot`]) {
+      if (!byElementKey.has(elementKey)) byElementKey.set(elementKey, point)
+    }
+    counts.set(markId, (counts.get(markId) ?? 0) + 1)
+  }
+  return { byKey, byElementKey, counts }
+})
 
-function sceneMotionEntryIndex(scene: ChartScene) {
-  const cached = sceneMotionEntryIndexCache.get(scene)
-  if (cached) return cached
+const motionFocusPoints = memoize((scene: ChartScene) =>
+  collectMotionFocusLayers(scene.nodes).flatMap(
+    (layer) => layer.focus?.points ?? [],
+  ),
+)
+
+const sceneMotionEntryIndex = memoize((scene: ChartScene) => {
   const entries: SceneMotionEntry[] = []
   const byKey = new Map<string, SceneMotionEntry>()
   const visit = (nodes: readonly SceneNode[]) => {
@@ -2864,10 +2870,8 @@ function sceneMotionEntryIndex(scene: ChartScene) {
     }
   }
   visit(scene.nodes)
-  const index = { entries, byKey }
-  sceneMotionEntryIndexCache.set(scene, index)
-  return index
-}
+  return { entries, byKey }
+})
 
 function sceneMotionEntries(scene: ChartScene) {
   return sceneMotionEntryIndex(scene).entries
@@ -2919,39 +2923,38 @@ function elementTimingContext(
   element: Element,
   phase: ChartMotionPhase,
   scene: ChartScene,
+  pass?: MotionPass,
 ): ChartMotionContext | undefined {
   if (element.closest('[data-ts-focus-retarget]')) {
-    return guideOrMarkTimingContext(element, phase, scene)
+    return guideOrMarkTimingContext(element, phase, scene, pass)
   }
   const barGroup = element.closest<SVGGElement>(
     'g.ts-chart__bar-y, g.ts-chart__bar-x',
   )
   const lineGroup = element.closest<SVGGElement>('g.ts-chart__line')
   const group = barGroup ?? lineGroup
-  if (!group) return guideOrMarkTimingContext(element, phase, scene)
+  if (!group) return guideOrMarkTimingContext(element, phase, scene, pass)
   const role: ChartMotionRole = barGroup ? 'bar' : 'line'
   const root = element.closest<SVGSVGElement>('svg')
-  const groups = root
-    ? [
-        ...root.querySelectorAll<SVGGElement>(
-          role === 'bar'
-            ? 'g.ts-chart__bar-y, g.ts-chart__bar-x'
-            : 'g.ts-chart__line',
-        ),
-      ]
-    : [group]
-  const seriesIndex = Math.max(0, groups.indexOf(group))
+  const groups =
+    role === 'bar' ? 'g.ts-chart__bar-y, g.ts-chart__bar-x' : 'g.ts-chart__line'
+  const seriesIndex = motionPeer(pass, group, root, groups).index
   const seriesKey =
     group.getAttribute('data-ts-key') ?? `${role}:${seriesIndex}`
   const key =
     element.getAttribute('data-ts-key') ??
     (role === 'line' ? seriesKey : `${seriesKey}:0`)
-  const point = scene.points.find(
-    (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
-  )
-  const shapes = barGroup ? barShapeElements(barGroup) : []
-  const datumIndex =
-    point?.datumIndex ?? Math.max(0, shapes.indexOf(element as BarShapeElement))
+  const point = motionPointIndex(scene.points).byElementKey.get(key)
+  const isShape = isBarShapeElement(element) && element.parentNode === barGroup
+  const shape =
+    barGroup &&
+    motionPeer(
+      isShape ? pass : undefined,
+      element,
+      barGroup,
+      ':scope > rect, :scope > path',
+    )
+  const datumIndex = point?.datumIndex ?? shape?.index ?? 0
   return {
     phase,
     role,
@@ -2960,7 +2963,7 @@ function elementTimingContext(
     seriesKey,
     seriesIndex,
     datumIndex,
-    datumCount: barGroup ? Math.max(1, shapes.length) : 1,
+    datumCount: shape?.live.size || 1,
     datum: point?.datum,
     point,
   }
@@ -2970,6 +2973,7 @@ function guideOrMarkTimingContext(
   element: Element,
   phase: ChartMotionPhase,
   scene: ChartScene,
+  pass?: MotionPass,
 ): ChartMotionContext | undefined {
   const key = element.getAttribute('data-ts-key')
   if (!key) return undefined
@@ -2992,42 +2996,30 @@ function guideOrMarkTimingContext(
     }
   }
 
-  const presentationFocusLayer = element.closest<SVGGElement>(
-    'g.ts-chart__focus-layer',
-  )
-  if (
-    presentationFocusLayer &&
-    !presentationFocusLayer.hasAttribute('data-ts-focus-retarget')
-  ) {
-    const focusPoints = collectMotionFocusLayers(scene.nodes).flatMap(
-      (layer) => layer.focus?.points ?? [],
-    )
-    const point = focusPoints.find(
-      (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
-    )
+  const focusLayer = element.closest<SVGGElement>('g.ts-chart__focus-layer')
+  if (focusLayer && !focusLayer.hasAttribute('data-ts-focus-retarget')) {
+    const { byElementKey, counts } = motionPointIndex(motionFocusPoints(scene))
+    const point = byElementKey.get(key)
     if (!point) return undefined
-    const markPoints = focusPoints.filter(
-      (candidate) => candidate.markId === point.markId,
-    )
     return {
       phase,
-      role: markMotionRole(presentationFocusLayer, element),
+      role: markMotionRole(focusLayer, element),
       key,
       markId: point.markId,
       seriesKey: `${point.markId}:${motionGroupIdentity(point)}`,
       seriesIndex: 0,
       datumIndex: point.datumIndex,
-      datumCount: Math.max(1, markPoints.length),
+      datumCount: counts.get(point.markId) ?? 1,
       datum: point.datum,
       point,
     }
   }
 
-  const axes = element.closest<SVGGElement>('g.ts-chart__axes')
   const grid = element.closest<SVGGElement>('g.ts-chart__grid')
+  const parent = grid ?? element.closest<SVGGElement>('g.ts-chart__axes')
   const scaleId = guideScaleId(scene, key)
   const axis = scaleId ? guideScaleChannel(scene, scaleId) : undefined
-  if (scaleId && axis && (axes || grid)) {
+  if (scaleId && axis && parent) {
     const role: ChartMotionRole = grid
       ? 'grid'
       : key === `${scaleId}-axis`
@@ -3039,7 +3031,6 @@ function guideOrMarkTimingContext(
             : key === `${scaleId}-label`
               ? 'axis-label'
               : 'axis'
-    const parent = grid ?? axes
     const prefix =
       role === 'grid'
         ? `${scaleId}-grid:`
@@ -3048,12 +3039,14 @@ function guideOrMarkTimingContext(
           : role === 'tick-label'
             ? `${scaleId}-tick-label:`
             : key
-    const peers = parent
-      ? [...parent.querySelectorAll<Element>('[data-ts-key]')].filter(
-          (candidate) =>
-            candidate.getAttribute('data-ts-key')?.startsWith(prefix) ?? false,
-        )
-      : [element]
+    const isPeer = key.startsWith(prefix) && element !== parent
+    const peer = motionPeer(
+      isPeer ? pass : undefined,
+      element,
+      parent,
+      '[data-ts-key]',
+      prefix,
+    )
     return {
       phase,
       role,
@@ -3062,8 +3055,8 @@ function guideOrMarkTimingContext(
       scaleId,
       seriesKey: `${role}:${scaleId}`,
       seriesIndex: Math.max(0, Object.keys(scene.scales).indexOf(scaleId)),
-      datumIndex: Math.max(0, peers.indexOf(element)),
-      datumCount: Math.max(1, peers.length),
+      datumIndex: peer.index,
+      datumCount: peer.live.size || 1,
       datum: undefined,
       point: undefined,
     }
@@ -3071,10 +3064,6 @@ function guideOrMarkTimingContext(
 
   const marks = element.closest<SVGGElement>('g.ts-chart__marks')
   if (!marks) return undefined
-  const focusLayer = element.closest<SVGGElement>('g.ts-chart__focus-layer')
-  if (focusLayer && !focusLayer.hasAttribute('data-ts-focus-retarget')) {
-    return undefined
-  }
   const focusContext = focusLayer
     ? retargetFocusContext(element, focusLayer, scene)
     : undefined
@@ -3090,11 +3079,9 @@ function guideOrMarkTimingContext(
   const markId =
     point?.markId ?? focusContext?.markId ?? motionMarkId(scene, ownerKey)
   const role = markMotionRole(owner, element)
-  const markPoints = markId
-    ? (focusContext?.layer.focus?.points ?? scene.points).filter(
-        (candidate) => candidate.markId === markId,
-      )
-    : []
+  const { counts } = motionPointIndex(
+    focusContext?.layer.focus?.points ?? scene.points,
+  )
   const seriesKey = point
     ? `${point.markId}:${String(point.group ?? '')}`
     : ownerKey
@@ -3106,10 +3093,50 @@ function guideOrMarkTimingContext(
     seriesKey,
     seriesIndex: 0,
     datumIndex: point?.datumIndex ?? 0,
-    datumCount: Math.max(1, markPoints.length),
+    datumCount: (markId && counts.get(markId)) || 1,
     datum: point?.datum,
     point,
   }
+}
+
+/**
+ * Finds `element` among the live `selector` matches in `owner`. Only a match may
+ * pass `pass`: `reconcileMotionElement` reads and inserts siblings in document
+ * order, so a match follows on from the sibling before it, in the same `owner`.
+ * A render or focus paint inside a timing callback breaks that order, so later
+ * reads scan.
+ */
+function motionPeer(
+  pass: MotionPass | undefined,
+  element: Element,
+  owner: Element | null,
+  selector: string,
+  prefix = '',
+): MotionPeer {
+  const peers = pass?.render === renderCount ? pass.peers : undefined
+  const set = selector + prefix
+  const last = peers?.[set]
+  if (last?.element === element) return last
+  if (
+    last &&
+    last.element === element.previousElementSibling &&
+    ![last.element, element].some((peer) => peer.querySelector(selector))
+  ) {
+    last.element = element
+    last.index += 1
+    last.live.add(element)
+    return last
+  }
+  const live = [...(owner?.querySelectorAll(selector) ?? [])].filter((peer) =>
+    (peer.getAttribute('data-ts-key') ?? '').startsWith(prefix),
+  )
+  const peer = {
+    element,
+    index: Math.max(0, live.indexOf(element)),
+    live: new Set(live),
+  }
+  if (peers) peers[set] = peer
+  return peer
 }
 
 function guideScaleId(scene: ChartScene, key: string): string | undefined {
@@ -3217,22 +3244,22 @@ function findSceneGroup(
   return undefined
 }
 
-function motionPointForKey(
-  points: readonly ChartPoint[],
+function motionPointForKey(points: readonly ChartPoint[], key: string) {
+  const { byKey } = motionPointIndex(points)
+  return longestPrefix(key, (prefix) => byKey.get(prefix))
+}
+
+/** Looks up `key`, then each shorter part of it that ends before a colon. */
+function longestPrefix<TValue>(
   key: string,
-): ChartPoint | undefined {
-  let match: ChartPoint | undefined
-  for (const point of points) {
-    if (
-      key !== point.key &&
-      key !== `${point.key}:dot` &&
-      !key.startsWith(`${point.key}:`)
-    ) {
-      continue
-    }
-    if (!match || point.key.length > match.key.length) match = point
+  lookup: (prefix: string) => TValue | undefined,
+): TValue | undefined {
+  for (;;) {
+    const value = lookup(key)
+    const end = key.lastIndexOf(':')
+    if (value !== undefined || end < 0) return value
+    key = key.slice(0, end)
   }
-  return match
 }
 
 function markMotionRole(owner: Element, element: Element): ChartMotionRole {
@@ -3276,19 +3303,15 @@ function markMotionRole(owner: Element, element: Element): ChartMotionRole {
 }
 
 function motionMarkId(scene: ChartScene, key: string): string | undefined {
-  const focusGuide = scene.focusGuides
-    ?.slice()
-    .sort((left, right) => right.key.length - left.key.length)
-    .find((guide) => key === guide.key || key.startsWith(`${guide.key}:`))
+  const focusGuide = longestPrefix(key, (prefix) =>
+    scene.focusGuides?.find((guide) => guide.key === prefix),
+  )
   if (focusGuide) return focusGuide.markId
-  const source = motionSceneSource(scene)
-  const candidates = new Set([
-    ...scene.points.map((point) => point.markId),
-    ...(source?.[1].map((mark) => mark.id) ?? []),
-  ])
-  return [...candidates]
-    .sort((left, right) => right.length - left.length)
-    .find((candidate) => key === candidate || key.startsWith(`${candidate}:`))
+  const { counts } = motionPointIndex(scene.points)
+  const marks = motionSceneSource(scene)?.[1]
+  return longestPrefix(key, (id) =>
+    counts.has(id) || marks?.some((mark) => mark.id === id) ? id : undefined,
+  )
 }
 
 function createPresentationTracks(
@@ -3324,11 +3347,8 @@ function createPresentationTracks(
     fromPoints.map((point) => [pointIdentity(point), point]),
   )
   const tracks: MotionTrack[] = []
-  const series = [...new Set(scene.points.map((point) => point.markId))]
-  const counts = new Map<string, number>()
-  for (const point of scene.points) {
-    counts.set(point.markId, (counts.get(point.markId) ?? 0) + 1)
-  }
+  const { counts } = motionPointIndex(scene.points)
+  const series = [...counts.keys()]
 
   for (const point of scene.points) {
     const identity = pointIdentity(point)
@@ -3346,10 +3366,7 @@ function createPresentationTracks(
         })
         continue
       }
-      if (
-        rolling?.outcome.kind === 'fallback' &&
-        rolling.outcome.fallback === 'snap'
-      ) {
+      if (isRollingSnap(rolling)) {
         presented.set(identity, point)
         continue
       }
@@ -3500,11 +3517,7 @@ function createPresentationTracks(
   for (const point of scene.points) {
     if (verticalBars.has(point.key) || horizontalBars.has(point.key)) continue
     const rolling = rollingPlans?.points.get(pointIdentity(point))
-    if (
-      rolling?.outcome.kind === 'transform' ||
-      (rolling?.outcome.kind === 'fallback' &&
-        rolling.outcome.fallback === 'snap')
-    ) {
+    if (rolling?.outcome.kind === 'transform' || isRollingSnap(rolling)) {
       continue
     }
     const pathSeriesEntry = seriesElementForPoint(point, pathGroups)
@@ -3571,10 +3584,7 @@ function createPresentationTracks(
     if (targetByIdentity.has(identity)) continue
     const rolling = rollingPlans?.points.get(identity)
     if (rolling?.outcome.kind === 'transform') continue
-    if (
-      rolling?.outcome.kind === 'fallback' &&
-      rolling.outcome.fallback === 'snap'
-    ) {
+    if (isRollingSnap(rolling)) {
       presented.delete(identity)
       runtime.points.delete(identity)
       continue
