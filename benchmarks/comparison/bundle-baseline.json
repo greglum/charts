@@ -1,8 +1,8 @@
 {
   "schemaVersion": 4,
-  "generatedAt": "2026-12-19T03:40:46.765Z",
+  "generatedAt": "2026-12-23T21:35:30.546Z",
   "packageVersions": {
-    "tanstack": "1.6.0",
+    "tanstack": "1.6.1",
     "chartjs": "4.5.1",
     "echarts": "6.1.0",
     "recharts": "3.10.1",
@@ -11,8 +11,8 @@
   "sources": {
     "tanstack": {
       "kind": "workspace",
-      "revision": "2f8bde0a3fc8f77aaeb0764e1d591bc875205cfe",
-      "inputDigest": "sha256:975f8c2d7b828057705860132536ae44600fd36f2200bd4d37937089a76ebe82"
+      "revision": "e2967fbcb9b0a932048776faadd4137de919fe68",
+      "inputDigest": "sha256:6b4a427edb79da4f49342cdd5095ed22510e10bb57b156c02641857ac8ac8447"
     },
     "chartjs": {
       "kind": "package",
