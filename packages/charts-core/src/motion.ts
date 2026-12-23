@@ -1305,72 +1305,52 @@ function createBarTracks(
       })
 
       shape.dataset.tsMotionRole = 'bar'
-      tracks.push(
-        createBarEntranceTrack(
-          shape,
-          geometry,
-          horizontal,
-          baseline,
-          timing,
-          runtime,
-        ),
+      if (shape.localName === 'path' && geometry.cornerRadii) {
+        const to = barPathGeometryValues(geometry)
+        const from = barPathEntranceValues(to, horizontal, baseline)
+        const states = elementValueStates(runtime, shape, 'bar-geometry', from)
+        const apply = (values: readonly number[]) => {
+          applyBarPathGeometry(shape, values)
+        }
+        const finish = () => {
+          finishBarShapeGeometry(shape, geometry)
+          delete shape.dataset.tsMotionRole
+        }
+        apply(from)
+        tracks.push({
+          ...timing,
+          values: bindMotionValues(states, from, to),
+          apply,
+          finish,
+          cancel: () => delete shape.dataset.tsMotionRole,
+        })
+        return
+      }
+      const names = horizontal ? ['x', 'width'] : ['y', 'height']
+      const from = [baseline, 0]
+      const to = horizontal ? [targetX, targetWidth] : [targetY, targetHeight]
+      const states = names.flatMap((name, index) =>
+        elementValueStates(runtime, shape, name, [from[index] ?? 0]),
       )
+      const apply = (values: readonly number[]) => {
+        applyBarShapeGeometry(shape, geometry, horizontal, values)
+      }
+      const finish = () => {
+        finishBarShapeGeometry(shape, geometry)
+        delete shape.dataset.tsMotionRole
+      }
+      apply(from)
+      tracks.push({
+        ...timing,
+        values: bindMotionValues(states, from, to),
+        apply,
+        finish,
+        cancel: () => delete shape.dataset.tsMotionRole,
+      })
     })
   })
 
   return tracks
-}
-
-function createBarEntranceTrack(
-  element: BarShapeElement,
-  geometry: BarShapeGeometry,
-  horizontal: boolean,
-  baseline: number,
-  timing: ResolvedTiming,
-  runtime: MotionRuntime,
-): MotionTrack {
-  const clearRole = () => element.removeAttribute('data-ts-motion-role')
-  if (element.localName === 'path' && geometry.cornerRadii) {
-    const to = barPathGeometryValues(geometry)
-    const from = barPathEntranceValues(to, horizontal, baseline)
-    const states = elementValueStates(runtime, element, 'bar-geometry', from)
-    const apply = (values: readonly number[]) => {
-      applyBarPathGeometry(element, values)
-    }
-    apply(from)
-    return {
-      ...timing,
-      values: bindMotionValues(states, from, to),
-      apply,
-      finish() {
-        setBarShapeGeometry(element, geometry, false)
-        clearRole()
-      },
-      cancel: clearRole,
-    }
-  }
-  const names = horizontal ? ['x', 'width'] : ['y', 'height']
-  const from = [baseline, 0]
-  const to = horizontal
-    ? [geometry.x, geometry.width]
-    : [geometry.y, geometry.height]
-  const states = names.flatMap((name, index) =>
-    elementValueStates(runtime, element, name, [from[index] ?? 0]),
-  )
-  const apply = (values: readonly number[]) => {
-    applyBarShapeGeometry(element, geometry, horizontal, values)
-  }
-  apply(from)
-  return {
-    ...timing,
-    values: bindMotionValues(states, from, to),
-    apply,
-    finish() {
-      setBarShapeGeometry(element, geometry, false)
-      clearRole()
-    },
-    cancel: clearRole,
-  }
 }
 
 type BarShapeElement = SVGRectElement | SVGPathElement
@@ -1380,7 +1360,6 @@ interface BarShapeGeometry {
   y: number
   width: number
   height: number
-  rx?: string
   cornerRadii?: SceneRect['cornerRadii']
 }
 
@@ -1466,13 +1445,11 @@ function barShapeGeometry(
   scene: ChartScene,
 ): BarShapeGeometry | undefined {
   if (element.localName === 'rect') {
-    const rx = element.getAttribute('rx')
     return {
       x: numberAttribute(element, 'x'),
       y: numberAttribute(element, 'y'),
       width: numberAttribute(element, 'width'),
       height: numberAttribute(element, 'height'),
-      rx: rx !== null && Number.isFinite(Number(rx)) ? rx : undefined,
     }
   }
   const key = element.getAttribute('data-ts-key')
@@ -1489,22 +1466,40 @@ function barShapeGeometry(
   return undefined
 }
 
-function clampRectRadius(
-  element: Element,
-  radius: number,
-  width = numberAttribute(element, 'width'),
-  height = numberAttribute(element, 'height'),
-): void {
-  element.setAttribute(
-    'rx',
-    formatNumber(Math.max(0, Math.min(radius, width / 2, height / 2))),
-  )
-}
-
-function setBarShapeGeometry(
+function applyBarShapeGeometry(
   element: BarShapeElement,
   geometry: BarShapeGeometry,
-  clamped = true,
+  horizontal: boolean,
+  values: readonly number[],
+): void {
+  const next = {
+    ...geometry,
+    ...(horizontal
+      ? { x: values[0] ?? geometry.x, width: values[1] ?? geometry.width }
+      : { y: values[0] ?? geometry.y, height: values[1] ?? geometry.height }),
+  }
+  if (element.localName === 'path' && next.cornerRadii) {
+    element.setAttribute(
+      'd',
+      rectCornerRadiiPath(
+        next.x,
+        next.y,
+        next.width,
+        next.height,
+        next.cornerRadii,
+      ),
+    )
+    return
+  }
+  element.setAttribute('x', formatNumber(next.x))
+  element.setAttribute('y', formatNumber(next.y))
+  element.setAttribute('width', formatNumber(next.width))
+  element.setAttribute('height', formatNumber(next.height))
+}
+
+function finishBarShapeGeometry(
+  element: BarShapeElement,
+  geometry: BarShapeGeometry,
 ): void {
   if (element.localName === 'path' && geometry.cornerRadii) {
     element.setAttribute(
@@ -1523,32 +1518,6 @@ function setBarShapeGeometry(
   element.setAttribute('y', formatNumber(geometry.y))
   element.setAttribute('width', formatNumber(geometry.width))
   element.setAttribute('height', formatNumber(geometry.height))
-  if (geometry.rx !== undefined) {
-    if (clamped) {
-      clampRectRadius(
-        element,
-        Number(geometry.rx),
-        geometry.width,
-        geometry.height,
-      )
-    } else {
-      element.setAttribute('rx', geometry.rx)
-    }
-  }
-}
-
-function applyBarShapeGeometry(
-  element: BarShapeElement,
-  geometry: BarShapeGeometry,
-  horizontal: boolean,
-  values: readonly number[],
-): void {
-  setBarShapeGeometry(element, {
-    ...geometry,
-    ...(horizontal
-      ? { x: values[0] ?? geometry.x, width: values[1] ?? geometry.width }
-      : { y: values[0] ?? geometry.y, height: values[1] ?? geometry.height }),
-  })
 }
 
 function createCartesianPathTracks(
@@ -2335,15 +2304,6 @@ function addUpdateTrack(
       ? pointRolling.timing
       : context.timingFor(timingContext)
   current.setAttribute('data-ts-motion-role', timingContext.role)
-  const rectRx = current.localName === 'rect' ? next.getAttribute('rx') : null
-  const rectRadius =
-    rectRx !== null && Number.isFinite(Number(rectRx))
-      ? Number(rectRx)
-      : undefined
-  const animatesRx = attributes.some((attribute) => attribute.name === 'rx')
-  if (rectRadius !== undefined && !animatesRx) {
-    clampRectRadius(current, rectRadius)
-  }
   const states = attributes.flatMap((attribute) =>
     elementValueStates(
       context.runtime,
@@ -2370,16 +2330,9 @@ function addUpdateTrack(
         )
         offset += count
       }
-      if (rectRadius !== undefined) {
-        clampRectRadius(
-          current,
-          animatesRx ? numberAttribute(current, 'rx') : rectRadius,
-        )
-      }
     },
     finish() {
       finishMotionAttributes(current, attributes)
-      if (rectRx !== null) current.setAttribute('rx', rectRx)
       current.removeAttribute('data-ts-motion-role')
     },
     cancel() {
@@ -2606,16 +2559,55 @@ function addEnterMotionTrack(
       horizontal,
       horizontal ? targetX : targetY + targetHeight,
     )
-    tracks.push(
-      createBarEntranceTrack(
-        element,
-        geometry,
-        horizontal,
-        baseline,
-        timing,
+    if (element.localName === 'path' && geometry.cornerRadii) {
+      const to = barPathGeometryValues(geometry)
+      const from = barPathEntranceValues(to, horizontal, baseline)
+      const states = elementValueStates(
         context.runtime,
-      ),
+        element,
+        'bar-geometry',
+        from,
+      )
+      const apply = (values: readonly number[]) => {
+        applyBarPathGeometry(element, values)
+      }
+      apply(from)
+      tracks.push({
+        ...timing,
+        values: bindMotionValues(states, from, to),
+        apply,
+        finish() {
+          finishBarShapeGeometry(element, geometry)
+          element.removeAttribute('data-ts-motion-role')
+        },
+        cancel() {
+          element.removeAttribute('data-ts-motion-role')
+        },
+      })
+      return
+    }
+    const names = horizontal ? ['x', 'width'] : ['y', 'height']
+    const from = [baseline, 0]
+    const to = horizontal ? [targetX, targetWidth] : [targetY, targetHeight]
+    const states = names.flatMap((name, index) =>
+      elementValueStates(context.runtime, element, name, [from[index] ?? 0]),
     )
+    const apply = (values: readonly number[]) => {
+      applyBarShapeGeometry(element, geometry, horizontal, values)
+    }
+    apply(from)
+    tracks.push({
+      ...timing,
+      values: bindMotionValues(states, from, to),
+      apply,
+      finish() {
+        finishBarShapeGeometry(element, geometry)
+        element.removeAttribute('data-ts-motion-role')
+      },
+      cancel() {
+        element.removeAttribute('data-ts-motion-role')
+      },
+    })
     return
   }
 
