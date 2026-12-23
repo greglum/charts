@@ -212,6 +212,8 @@ const defaultStaggerRatio = 0.4
 const defaultEasing = cubicBezier(0.85, 0, 0.15, 1)
 const springSafetyLimit = 10_000
 let clipId = 0
+// Counts renders and focus paints, either of which can change the live SVG.
+let renderCount = 0
 
 function createSvgMotionDriver<TDatum = unknown>(
   options: ChartMotionOptions = {},
@@ -963,6 +965,7 @@ function createMotionSvgChartRenderer<
         nextScene: ChartScene<TDatum, TXValue, TYValue>,
         options: ChartSurfaceRenderOptions,
       ) {
+        renderCount += 1
         const previousScene = scene
         const initial = previousScene === undefined
         const resized = Boolean(
@@ -1094,6 +1097,7 @@ function createMotionSvgChartRenderer<
         supportsStateFocus: true,
         paintFocus(focus, pointer, cursor, options) {
           if (!scene || !renderOptions) return
+          renderCount += 1
           desiredStateFocus = {
             focus,
             pointer: pointer ?? null,
@@ -1272,7 +1276,7 @@ function createBarTracks(
 
   groups.forEach((group, seriesIndex) => {
     const horizontal = group.classList.contains('ts-chart__bar-x')
-    const shapes = barShapeElements(group)
+    const shapes = [...group.children].filter(isBarShapeElement)
     const seriesKey =
       group.getAttribute('data-ts-key') ?? `series:${seriesIndex}`
 
@@ -1444,10 +1448,6 @@ function applyBarPathGeometry(
       cornerRadii,
     ),
   )
-}
-
-function barShapeElements(group: SVGGElement): BarShapeElement[] {
-  return [...group.children].filter(isBarShapeElement)
 }
 
 function isBarShapeElement(element: Element): element is BarShapeElement {
@@ -1880,6 +1880,8 @@ function reconcileMotionSvg(
     options,
     runtime,
     pathPlans,
+    render: renderCount,
+    peers: {},
   })
   const root = currentRoot as SVGSVGElement
   const presentation = createPresentationTracks(
@@ -1898,7 +1900,20 @@ function reconcileMotionSvg(
   })
 }
 
-interface MotionReconcileContext {
+interface MotionPeer {
+  element: Element
+  index: number
+  live: Set<Element>
+}
+
+interface MotionPass {
+  /** `renderCount` when the pass started. */
+  render?: number
+  /** The last peer the pass read from each set. */
+  peers?: Record<string, MotionPeer>
+}
+
+interface MotionReconcileContext extends MotionPass {
   scene: ChartScene
   previousScene?: ChartScene
   timingFor: TimingResolver
@@ -1917,6 +1932,7 @@ function createRollingPathPlans(
   const elements = new Map<string, PlannedRollingPath>()
   const points = new Map<string, PlannedRollingPath>()
   if (!previousScene) return { elements, points }
+  const pass: MotionPass = { render: renderCount, peers: {} }
 
   const currentPaths = keyedElementMap(
     currentRoot,
@@ -1929,7 +1945,12 @@ function createRollingPathPlans(
   for (const [key] of nextPaths) {
     const currentPath = currentPaths.get(key)
     if (!currentPath) continue
-    const motionContext = elementTimingContext(currentPath, 'update', scene)
+    const motionContext = elementTimingContext(
+      currentPath,
+      'update',
+      scene,
+      pass,
+    )
     if (!motionContext) continue
     const timing = timingFor(motionContext)
     if (!isRollingPathMotion(timing.path)) continue
@@ -2175,7 +2196,8 @@ function reconcileMotionElement(
       matched.localName === nextChild.localName
     ) {
       rendered = matched
-      unmatched.delete(matched)
+      // A repeated key matches one element twice and moves it past its peers.
+      if (!unmatched.delete(matched)) context.peers = {}
       if (rendered !== cursor) current.insertBefore(rendered, cursor)
       reconcileMotionElement(rendered, nextChild, tracks, context)
     } else {
@@ -2199,7 +2221,12 @@ function addUpdateTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  let timingContext = elementTimingContext(current, 'update', context.scene)
+  let timingContext = elementTimingContext(
+    current,
+    'update',
+    context.scene,
+    context,
+  )
   let timing: ResolvedTiming | undefined
   const pathKey = current.getAttribute('data-ts-key')
   const rolling = pathKey ? context.pathPlans.elements.get(pathKey) : undefined
@@ -2295,7 +2322,12 @@ function addUpdateTrack(
 
   if (!attributes.length) return
 
-  timingContext ??= elementTimingContext(current, 'update', context.scene)
+  timingContext ??= elementTimingContext(
+    current,
+    'update',
+    context.scene,
+    context,
+  )
   if (!timingContext) {
     finishMotionAttributes(current, attributes)
     return
@@ -2496,7 +2528,12 @@ function addEnterMotionTrack(
   tracks: MotionTrack[],
   context: MotionReconcileContext,
 ) {
-  const timingContext = elementTimingContext(element, 'enter', context.scene)
+  const timingContext = elementTimingContext(
+    element,
+    'enter',
+    context.scene,
+    context,
+  )
   if (!timingContext) return
   const timing = context.timingFor(timingContext)
   element.setAttribute('data-ts-motion-role', timingContext.role)
@@ -2628,6 +2665,7 @@ function addExitMotionTrack(
     element,
     'exit',
     context.previousScene ?? context.scene,
+    context,
   )
   if (!timingContext) {
     cleanup()
@@ -2795,6 +2833,28 @@ function memoize<TSource extends object, TValue extends object>(
   }
 }
 
+const motionPointIndex = memoize((points: readonly ChartPoint[]) => {
+  const byKey = new Map<string, ChartPoint>()
+  // A line dot carries its point key plus `:dot`. The first point wins.
+  const byElementKey = new Map<string, ChartPoint>()
+  const counts = new Map<string, number>()
+  for (const point of points) {
+    const { key, markId } = point
+    if (!byKey.has(key)) byKey.set(key, point)
+    for (const elementKey of [key, `${key}:dot`]) {
+      if (!byElementKey.has(elementKey)) byElementKey.set(elementKey, point)
+    }
+    counts.set(markId, (counts.get(markId) ?? 0) + 1)
+  }
+  return { byKey, byElementKey, counts }
+})
+
+const motionFocusPoints = memoize((scene: ChartScene) =>
+  collectMotionFocusLayers(scene.nodes).flatMap(
+    (layer) => layer.focus?.points ?? [],
+  ),
+)
+
 const sceneMotionEntryIndex = memoize((scene: ChartScene) => {
   const entries: SceneMotionEntry[] = []
   const byKey = new Map<string, SceneMotionEntry>()
@@ -2863,39 +2923,38 @@ function elementTimingContext(
   element: Element,
   phase: ChartMotionPhase,
   scene: ChartScene,
+  pass?: MotionPass,
 ): ChartMotionContext | undefined {
   if (element.closest('[data-ts-focus-retarget]')) {
-    return guideOrMarkTimingContext(element, phase, scene)
+    return guideOrMarkTimingContext(element, phase, scene, pass)
   }
   const barGroup = element.closest<SVGGElement>(
     'g.ts-chart__bar-y, g.ts-chart__bar-x',
   )
   const lineGroup = element.closest<SVGGElement>('g.ts-chart__line')
   const group = barGroup ?? lineGroup
-  if (!group) return guideOrMarkTimingContext(element, phase, scene)
+  if (!group) return guideOrMarkTimingContext(element, phase, scene, pass)
   const role: ChartMotionRole = barGroup ? 'bar' : 'line'
   const root = element.closest<SVGSVGElement>('svg')
-  const groups = root
-    ? [
-        ...root.querySelectorAll<SVGGElement>(
-          role === 'bar'
-            ? 'g.ts-chart__bar-y, g.ts-chart__bar-x'
-            : 'g.ts-chart__line',
-        ),
-      ]
-    : [group]
-  const seriesIndex = Math.max(0, groups.indexOf(group))
+  const groups =
+    role === 'bar' ? 'g.ts-chart__bar-y, g.ts-chart__bar-x' : 'g.ts-chart__line'
+  const seriesIndex = motionPeer(pass, group, root, groups).index
   const seriesKey =
     group.getAttribute('data-ts-key') ?? `${role}:${seriesIndex}`
   const key =
     element.getAttribute('data-ts-key') ??
     (role === 'line' ? seriesKey : `${seriesKey}:0`)
-  const point = scene.points.find(
-    (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
-  )
-  const shapes = barGroup ? barShapeElements(barGroup) : []
-  const datumIndex =
-    point?.datumIndex ?? Math.max(0, shapes.indexOf(element as BarShapeElement))
+  const point = motionPointIndex(scene.points).byElementKey.get(key)
+  const isShape = isBarShapeElement(element) && element.parentNode === barGroup
+  const shape =
+    barGroup &&
+    motionPeer(
+      isShape ? pass : undefined,
+      element,
+      barGroup,
+      ':scope > rect, :scope > path',
+    )
+  const datumIndex = point?.datumIndex ?? shape?.index ?? 0
   return {
     phase,
     role,
@@ -2904,7 +2963,7 @@ function elementTimingContext(
     seriesKey,
     seriesIndex,
     datumIndex,
-    datumCount: barGroup ? Math.max(1, shapes.length) : 1,
+    datumCount: shape?.live.size || 1,
     datum: point?.datum,
     point,
   }
@@ -2914,6 +2973,7 @@ function guideOrMarkTimingContext(
   element: Element,
   phase: ChartMotionPhase,
   scene: ChartScene,
+  pass?: MotionPass,
 ): ChartMotionContext | undefined {
   const key = element.getAttribute('data-ts-key')
   if (!key) return undefined
@@ -2938,16 +2998,9 @@ function guideOrMarkTimingContext(
 
   const focusLayer = element.closest<SVGGElement>('g.ts-chart__focus-layer')
   if (focusLayer && !focusLayer.hasAttribute('data-ts-focus-retarget')) {
-    const focusPoints = collectMotionFocusLayers(scene.nodes).flatMap(
-      (layer) => layer.focus?.points ?? [],
-    )
-    const point = focusPoints.find(
-      (candidate) => candidate.key === key || key === `${candidate.key}:dot`,
-    )
+    const { byElementKey, counts } = motionPointIndex(motionFocusPoints(scene))
+    const point = byElementKey.get(key)
     if (!point) return undefined
-    const markPoints = focusPoints.filter(
-      (candidate) => candidate.markId === point.markId,
-    )
     return {
       phase,
       role: markMotionRole(focusLayer, element),
@@ -2956,7 +3009,7 @@ function guideOrMarkTimingContext(
       seriesKey: `${point.markId}:${motionGroupIdentity(point)}`,
       seriesIndex: 0,
       datumIndex: point.datumIndex,
-      datumCount: Math.max(1, markPoints.length),
+      datumCount: counts.get(point.markId) ?? 1,
       datum: point.datum,
       point,
     }
@@ -2986,9 +3039,13 @@ function guideOrMarkTimingContext(
           : role === 'tick-label'
             ? `${scaleId}-tick-label:`
             : key
-    const peers = [...parent.querySelectorAll<Element>('[data-ts-key]')].filter(
-      (candidate) =>
-        candidate.getAttribute('data-ts-key')?.startsWith(prefix) ?? false,
+    const isPeer = key.startsWith(prefix) && element !== parent
+    const peer = motionPeer(
+      isPeer ? pass : undefined,
+      element,
+      parent,
+      '[data-ts-key]',
+      prefix,
     )
     return {
       phase,
@@ -2998,8 +3055,8 @@ function guideOrMarkTimingContext(
       scaleId,
       seriesKey: `${role}:${scaleId}`,
       seriesIndex: Math.max(0, Object.keys(scene.scales).indexOf(scaleId)),
-      datumIndex: Math.max(0, peers.indexOf(element)),
-      datumCount: Math.max(1, peers.length),
+      datumIndex: peer.index,
+      datumCount: peer.live.size || 1,
       datum: undefined,
       point: undefined,
     }
@@ -3022,11 +3079,9 @@ function guideOrMarkTimingContext(
   const markId =
     point?.markId ?? focusContext?.markId ?? motionMarkId(scene, ownerKey)
   const role = markMotionRole(owner, element)
-  const markPoints = markId
-    ? (focusContext?.layer.focus?.points ?? scene.points).filter(
-        (candidate) => candidate.markId === markId,
-      )
-    : []
+  const { counts } = motionPointIndex(
+    focusContext?.layer.focus?.points ?? scene.points,
+  )
   const seriesKey = point
     ? `${point.markId}:${String(point.group ?? '')}`
     : ownerKey
@@ -3038,10 +3093,50 @@ function guideOrMarkTimingContext(
     seriesKey,
     seriesIndex: 0,
     datumIndex: point?.datumIndex ?? 0,
-    datumCount: Math.max(1, markPoints.length),
+    datumCount: (markId && counts.get(markId)) || 1,
     datum: point?.datum,
     point,
   }
+}
+
+/**
+ * Finds `element` among the live `selector` matches in `owner`. Only a match may
+ * pass `pass`: `reconcileMotionElement` reads and inserts siblings in document
+ * order, so a match follows on from the sibling before it, in the same `owner`.
+ * A render or focus paint inside a timing callback breaks that order, so later
+ * reads scan.
+ */
+function motionPeer(
+  pass: MotionPass | undefined,
+  element: Element,
+  owner: Element | null,
+  selector: string,
+  prefix = '',
+): MotionPeer {
+  const peers = pass?.render === renderCount ? pass.peers : undefined
+  const set = selector + prefix
+  const last = peers?.[set]
+  if (last?.element === element) return last
+  if (
+    last &&
+    last.element === element.previousElementSibling &&
+    ![last.element, element].some((peer) => peer.querySelector(selector))
+  ) {
+    last.element = element
+    last.index += 1
+    last.live.add(element)
+    return last
+  }
+  const live = [...(owner?.querySelectorAll(selector) ?? [])].filter((peer) =>
+    (peer.getAttribute('data-ts-key') ?? '').startsWith(prefix),
+  )
+  const peer = {
+    element,
+    index: Math.max(0, live.indexOf(element)),
+    live: new Set(live),
+  }
+  if (peers) peers[set] = peer
+  return peer
 }
 
 function guideScaleId(scene: ChartScene, key: string): string | undefined {
@@ -3149,22 +3244,22 @@ function findSceneGroup(
   return undefined
 }
 
-function motionPointForKey(
-  points: readonly ChartPoint[],
+function motionPointForKey(points: readonly ChartPoint[], key: string) {
+  const { byKey } = motionPointIndex(points)
+  return longestPrefix(key, (prefix) => byKey.get(prefix))
+}
+
+/** Looks up `key`, then each shorter part of it that ends before a colon. */
+function longestPrefix<TValue>(
   key: string,
-): ChartPoint | undefined {
-  let match: ChartPoint | undefined
-  for (const point of points) {
-    if (
-      key !== point.key &&
-      key !== `${point.key}:dot` &&
-      !key.startsWith(`${point.key}:`)
-    ) {
-      continue
-    }
-    if (!match || point.key.length > match.key.length) match = point
+  lookup: (prefix: string) => TValue | undefined,
+): TValue | undefined {
+  for (;;) {
+    const value = lookup(key)
+    const end = key.lastIndexOf(':')
+    if (value !== undefined || end < 0) return value
+    key = key.slice(0, end)
   }
-  return match
 }
 
 function markMotionRole(owner: Element, element: Element): ChartMotionRole {
@@ -3208,19 +3303,15 @@ function markMotionRole(owner: Element, element: Element): ChartMotionRole {
 }
 
 function motionMarkId(scene: ChartScene, key: string): string | undefined {
-  const focusGuide = scene.focusGuides
-    ?.slice()
-    .sort((left, right) => right.key.length - left.key.length)
-    .find((guide) => key === guide.key || key.startsWith(`${guide.key}:`))
+  const focusGuide = longestPrefix(key, (prefix) =>
+    scene.focusGuides?.find((guide) => guide.key === prefix),
+  )
   if (focusGuide) return focusGuide.markId
-  const source = motionSceneSource(scene)
-  const candidates = new Set([
-    ...scene.points.map((point) => point.markId),
-    ...(source?.[1].map((mark) => mark.id) ?? []),
-  ])
-  return [...candidates]
-    .sort((left, right) => right.length - left.length)
-    .find((candidate) => key === candidate || key.startsWith(`${candidate}:`))
+  const { counts } = motionPointIndex(scene.points)
+  const marks = motionSceneSource(scene)?.[1]
+  return longestPrefix(key, (id) =>
+    counts.has(id) || marks?.some((mark) => mark.id === id) ? id : undefined,
+  )
 }
 
 function createPresentationTracks(
@@ -3256,11 +3347,8 @@ function createPresentationTracks(
     fromPoints.map((point) => [pointIdentity(point), point]),
   )
   const tracks: MotionTrack[] = []
-  const series = [...new Set(scene.points.map((point) => point.markId))]
-  const counts = new Map<string, number>()
-  for (const point of scene.points) {
-    counts.set(point.markId, (counts.get(point.markId) ?? 0) + 1)
-  }
+  const { counts } = motionPointIndex(scene.points)
+  const series = [...counts.keys()]
 
   for (const point of scene.points) {
     const identity = pointIdentity(point)
