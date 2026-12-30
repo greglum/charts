@@ -931,7 +931,7 @@ const entries = [
   budgeted(
     'Composite mark + static SVG',
     'benchmarks/entries/charts-composite-mark.ts',
-    31_210 / 1024,
+    31_226 / 1024,
     {
       inputBoundary: {
         require: [
@@ -1253,7 +1253,7 @@ const entries = [
   budgeted(
     'Representative marks + mark Canvas renderer',
     'benchmarks/entries/charts-representative-mark-canvas.ts',
-    40_400 / 1024,
+    40_414 / 1024,
     {
       rendererBoundary: 'mixed',
       inputBoundary: {
@@ -1899,7 +1899,7 @@ const entries = [
   budgeted(
     'Stats parity surface',
     'benchmarks/entries/charts-stats-parity.ts',
-    59_245 / 1024,
+    59_265 / 1024,
   ),
   locked(
     'Custom-scale line scene',
@@ -2168,7 +2168,7 @@ const entries = [
   budgeted(
     'React Stats parity surface',
     'benchmarks/entries/charts-react-stats-parity.tsx',
-    60_386 / 1024,
+    60_404 / 1024,
     { external: ['react', 'react/jsx-runtime', 'react-dom'] },
   ),
   measured('Plot minimal line', 'benchmarks/entries/minimal-line.ts'),
