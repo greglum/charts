@@ -73,6 +73,8 @@ export interface BarYOptions<TDatum>
   strokeWidth?: number
   strokeDasharray?: VisualChannel<TDatum, string>
   layout?: BarLayout
+  /** Explicit categorical width in pixels, overriding scale or inferred bandwidth before grouping, inset, and maxThickness. */
+  width?: number
   /** Pixels removed from both categorical edges after band layout. */
   inset?: number
   /** Maximum painted width in pixels after grouping and inset. */
@@ -98,6 +100,8 @@ export interface BarXOptions<TDatum>
   strokeWidth?: number
   strokeDasharray?: VisualChannel<TDatum, string>
   layout?: BarLayout
+  /** Explicit categorical height in pixels, overriding scale or inferred bandwidth before grouping, inset, and maxThickness. */
+  height?: number
   /** Pixels removed from both categorical edges after band layout. */
   inset?: number
   /** Maximum painted height in pixels after grouping and inset. */
@@ -262,9 +266,10 @@ export function barY<TDatum>(
           },
         },
         render: ({ scales, chart, color: resolveColor }) => {
-          const totalBandwidth =
-            scales[xScale]!.bandwidth ||
-            inferBandwidth(scales[xScale]!, xValues, chart.width, data.length)
+          const totalBandwidth = Number.isFinite(options.width)
+            ? Math.max(0, options.width!)
+            : scales[xScale]!.bandwidth ||
+              inferBandwidth(scales[xScale]!, xValues, chart.width, data.length)
           const groupScale = resolveGroupScale(
             options.layout?.type === 'group' ? options.layout : undefined,
             groupValues,
@@ -538,9 +543,15 @@ export function barX<TDatum>(
           },
         },
         render: ({ scales, chart, color: resolveColor }) => {
-          const totalBandwidth =
-            scales[yScale]!.bandwidth ||
-            inferBandwidth(scales[yScale]!, yValues, chart.height, data.length)
+          const totalBandwidth = Number.isFinite(options.height)
+            ? Math.max(0, options.height!)
+            : scales[yScale]!.bandwidth ||
+              inferBandwidth(
+                scales[yScale]!,
+                yValues,
+                chart.height,
+                data.length,
+              )
           const groupScale = resolveGroupScale(
             options.layout?.type === 'group' ? options.layout : undefined,
             groupValues,

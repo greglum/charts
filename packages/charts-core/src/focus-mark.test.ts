@@ -1046,6 +1046,167 @@ describe('inline mark states', () => {
     expect(cappedHorizontalState.after.height).toBe(20)
   })
 
+  it('preserves explicit bar width and height through inline inset states', () => {
+    const inspect = <
+      TDatum,
+      TXValue extends ChartValue,
+      TYValue extends ChartValue,
+    >(
+      resolved: ChartScene<TDatum, TXValue, TYValue>,
+    ) => {
+      const primary = resolved.points[0]
+      if (!primary) throw new Error('Expected a bar point')
+      const container = document.createElement('div')
+      const surface = svgChartRenderer.mount(container, () => {})
+      surface.render(resolved, { ariaLabel: 'Explicit-size stateful bar' })
+      const read = () => {
+        const rect = [
+          ...container.querySelectorAll<SVGRectElement>('rect'),
+        ].find((candidate) => candidate.dataset.tsKey === primary.key)
+        if (!rect) throw new Error('Expected a bar rectangle')
+        return {
+          x: Number(rect.getAttribute('x')),
+          y: Number(rect.getAttribute('y')),
+          width: Number(rect.getAttribute('width')),
+          height: Number(rect.getAttribute('height')),
+        }
+      }
+      const before = read()
+      surface.paintFocus({
+        primary,
+        group: [primary],
+        source: 'pointer',
+        pinned: false,
+      })
+      const after = read()
+      surface.destroy()
+      return { before, after }
+    }
+
+    const uncappedVertical = createChartScene(
+      defineChart({
+        marks: [
+          barY([{ id: 'uncapped-vertical', x: 5, y: 8 }], {
+            x: 'x',
+            y: 'y',
+            key: 'id',
+            width: 120,
+            inset: 10,
+            states: [
+              {
+                when: { focus: 'primary' },
+                style: { inset: 0 },
+                transition: { type: 'tween', duration: 0 },
+              },
+            ],
+          }),
+        ],
+        scales: {
+          x: { scale: scaleLinear().domain([0, 10]) },
+          y: { scale: scaleLinear().domain([0, 10]) },
+        },
+      }),
+      { width: 240, height: 180 },
+    )
+    const uncappedHorizontal = createChartScene(
+      defineChart({
+        marks: [
+          barX([{ id: 'uncapped-horizontal', x: 8, y: 5 }], {
+            x: 'x',
+            y: 'y',
+            key: 'id',
+            height: 120,
+            inset: 10,
+            states: [
+              {
+                when: { focus: 'primary' },
+                style: { inset: 0 },
+                transition: { type: 'tween', duration: 0 },
+              },
+            ],
+          }),
+        ],
+        scales: {
+          x: { scale: scaleLinear().domain([0, 10]) },
+          y: { scale: scaleLinear().domain([0, 10]) },
+        },
+      }),
+      { width: 240, height: 180 },
+    )
+    const cappedVertical = createChartScene(
+      defineChart({
+        marks: [
+          barY([{ id: 'capped-explicit-vertical', x: 5, y: 8 }], {
+            x: 'x',
+            y: 'y',
+            key: 'id',
+            width: 120,
+            inset: 10,
+            maxThickness: 40,
+            states: [
+              {
+                when: { focus: 'primary' },
+                style: { inset: 0 },
+                transition: { type: 'tween', duration: 0 },
+              },
+            ],
+          }),
+        ],
+        scales: {
+          x: { scale: scaleLinear().domain([0, 10]) },
+          y: { scale: scaleLinear().domain([0, 10]) },
+        },
+      }),
+      { width: 240, height: 180 },
+    )
+    const cappedHorizontal = createChartScene(
+      defineChart({
+        marks: [
+          barX([{ id: 'capped-explicit-horizontal', x: 8, y: 5 }], {
+            x: 'x',
+            y: 'y',
+            key: 'id',
+            height: 120,
+            inset: 10,
+            maxThickness: 40,
+            states: [
+              {
+                when: { focus: 'primary' },
+                style: { inset: 0 },
+                transition: { type: 'tween', duration: 0 },
+              },
+            ],
+          }),
+        ],
+        scales: {
+          x: { scale: scaleLinear().domain([0, 10]) },
+          y: { scale: scaleLinear().domain([0, 10]) },
+        },
+      }),
+      { width: 240, height: 180 },
+    )
+
+    const uncappedVState = inspect(uncappedVertical)
+    expect(uncappedVState.before.width).toBe(100)
+    expect(uncappedVState.after.width).toBe(120)
+    expect(uncappedVState.after.x).toBe(uncappedVState.before.x - 10)
+
+    const uncappedHState = inspect(uncappedHorizontal)
+    expect(uncappedHState.before.height).toBe(100)
+    expect(uncappedHState.after.height).toBe(120)
+    expect(uncappedHState.after.y).toBe(uncappedHState.before.y - 10)
+
+    const cappedVState = inspect(cappedVertical)
+    expect(cappedVState.before.width).toBe(40)
+    expect(cappedVState.after.width).toBe(40)
+    expect(cappedVState.after.x).toBe(cappedVState.before.x)
+
+    const cappedHState = inspect(cappedHorizontal)
+    expect(cappedHState.before.height).toBe(40)
+    expect(cappedHState.after.height).toBe(40)
+    expect(cappedHState.after.y).toBe(cappedHState.before.y)
+  })
+
   it('keeps selective bar paths stable across tuple and numeric radius states', () => {
     const stateRows = [
       { id: 'tuple', category: 'Tuple', value: 8 },

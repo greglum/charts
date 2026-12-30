@@ -6970,6 +6970,17 @@ Each entry records:
   representative-marks fixture to the bar cap, plus 75–80 gzip bytes in DOM
   and React host fixtures for the inline-state invariant; ordinary line and
   compact-scene fixtures retain no bar-cap code.
+- Explicit bar sizing follow-up (#197): a single datum on a continuous scale
+  hit the 48px inferred-bandwidth fallback cap with no way to set an exact bar
+  size without switching scales or authoring explicit `rect` endpoints.
+  Decision: add `width` to `barY` and `height` to `barX`, mirroring
+  `bandX.width` and `bandY.height`, overriding scale or inferred bandwidth on
+  any scale before grouping, `inset`, and `maxThickness` (zero or negative
+  finite values resolve to `0`; nonfinite values fall back to automatic
+  sizing). Verification: focused core tests cover single-datum and multi-datum
+  linear, point, and band scales, stacked and grouped layouts, `inset` and
+  `maxThickness` composition, invalid inputs, and inline-state `inset`
+  overrides without changing `mark-state.ts` or non-bar bundles.
 
 ### F-220 — Framed labels estimate glyph bounds by character count
 

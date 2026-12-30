@@ -1,5 +1,11 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { scaleBand, scaleLinear, scaleOrdinal, scaleRadial } from 'd3-scale'
+import {
+  scaleBand,
+  scaleLinear,
+  scaleOrdinal,
+  scalePoint,
+  scaleRadial,
+} from 'd3-scale'
 import { curveMonotoneX, curveStep } from 'd3-shape'
 import { areaY } from './area'
 import { areaX } from './area-x'
@@ -433,6 +439,522 @@ describe('core marks and categorical scales', () => {
           unbounded.scene.scales.x.map('Alpha') -
           unbounded.scene.scales.x.bandwidth / 2,
         width: expect.closeTo(unbounded.scene.scales.x.bandwidth, 8),
+      })
+    }
+  })
+
+  it('uses explicit barY width and barX height across continuous, point, and band scales', () => {
+    const singleVertical = createChartScene(
+      defineChart({
+        marks: [
+          barY([{ x: 5, y: 12 }], {
+            x: 'x',
+            y: 'y',
+            width: 120,
+          }),
+        ],
+        ...linearAxes([0, 10], [0, 20]),
+      }),
+      { width: 480, height: 260 },
+    )
+    const singleVerticalBar = flatten(singleVertical.nodes).find(
+      (node) => node.kind === 'rect',
+    )
+    expect(singleVerticalBar).toMatchObject({
+      kind: 'rect',
+      x: singleVertical.scales.x.map(5) - 60,
+      width: 120,
+    })
+
+    const singleHorizontal = createChartScene(
+      defineChart({
+        marks: [
+          barX([{ x: 12, y: 5 }], {
+            x: 'x',
+            y: 'y',
+            height: 120,
+          }),
+        ],
+        ...linearAxes([0, 20], [0, 10]),
+      }),
+      { width: 480, height: 260 },
+    )
+    const singleHorizontalBar = flatten(singleHorizontal.nodes).find(
+      (node) => node.kind === 'rect',
+    )
+    expect(singleHorizontalBar).toMatchObject({
+      kind: 'rect',
+      y: singleHorizontal.scales.y.map(5) - 60,
+      height: 120,
+    })
+
+    const multiLinearVertical = createChartScene(
+      defineChart({
+        marks: [
+          barY(
+            [
+              { x: 2, y: 10 },
+              { x: 3, y: 16 },
+            ],
+            {
+              x: 'x',
+              y: 'y',
+              width: 80,
+            },
+          ),
+        ],
+        ...linearAxes([0, 10], [0, 20]),
+      }),
+      { width: 480, height: 260 },
+    )
+    const multiLinearVerticalBars = flatten(multiLinearVertical.nodes).filter(
+      (node) => node.kind === 'rect',
+    )
+    expect(multiLinearVerticalBars).toMatchObject([
+      { x: multiLinearVertical.scales.x.map(2) - 40, width: 80 },
+      { x: multiLinearVertical.scales.x.map(3) - 40, width: 80 },
+    ])
+
+    const multiLinearHorizontal = createChartScene(
+      defineChart({
+        marks: [
+          barX(
+            [
+              { x: 10, y: 2 },
+              { x: 16, y: 3 },
+            ],
+            {
+              x: 'x',
+              y: 'y',
+              height: 80,
+            },
+          ),
+        ],
+        ...linearAxes([0, 20], [0, 10]),
+      }),
+      { width: 480, height: 260 },
+    )
+    const multiLinearHorizontalBars = flatten(
+      multiLinearHorizontal.nodes,
+    ).filter((node) => node.kind === 'rect')
+    expect(multiLinearHorizontalBars).toMatchObject([
+      { y: multiLinearHorizontal.scales.y.map(2) - 40, height: 80 },
+      { y: multiLinearHorizontal.scales.y.map(3) - 40, height: 80 },
+    ])
+
+    const pointSingleVertical = createChartScene(
+      defineChart({
+        marks: [
+          barY([{ category: 'Only', value: 10 }], {
+            x: 'category',
+            y: 'value',
+            width: 90,
+          }),
+        ],
+        scales: {
+          x: { scale: scalePoint<string>().domain(['Only']).padding(0.5) },
+          y: { scale: scaleLinear().domain([0, 12]) },
+        },
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(
+      flatten(pointSingleVertical.nodes).find((node) => node.kind === 'rect'),
+    ).toMatchObject({
+      x: pointSingleVertical.scales.x.map('Only') - 45,
+      width: 90,
+    })
+
+    const pointMultiHorizontal = createChartScene(
+      defineChart({
+        marks: [
+          barX(
+            [
+              { category: 'Alpha', value: 10 },
+              { category: 'Beta', value: 14 },
+            ],
+            {
+              x: 'value',
+              y: 'category',
+              height: 36,
+            },
+          ),
+        ],
+        scales: {
+          x: { scale: scaleLinear().domain([0, 16]) },
+          y: {
+            scale: scalePoint<string>().domain(['Alpha', 'Beta']).padding(0.5),
+          },
+        },
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(
+      flatten(pointMultiHorizontal.nodes).filter(
+        (node) => node.kind === 'rect',
+      ),
+    ).toMatchObject([
+      { y: pointMultiHorizontal.scales.y.map('Alpha') - 18, height: 36 },
+      { y: pointMultiHorizontal.scales.y.map('Beta') - 18, height: 36 },
+    ])
+
+    const bandVertical = createChartScene(
+      defineChart({
+        marks: [
+          barY(
+            [
+              { category: 'Alpha', value: 12 },
+              { category: 'Beta', value: 18 },
+            ],
+            {
+              x: 'category',
+              y: 'value',
+              width: 30,
+            },
+          ),
+        ],
+        ...bandXAxes(['Alpha', 'Beta'], [0, 18]),
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(bandVertical.scales.x.bandwidth).not.toBe(30)
+    expect(
+      flatten(bandVertical.nodes).filter((node) => node.kind === 'rect'),
+    ).toMatchObject([
+      { x: bandVertical.scales.x.map('Alpha') - 15, width: 30 },
+      { x: bandVertical.scales.x.map('Beta') - 15, width: 30 },
+    ])
+
+    const bandHorizontal = createChartScene(
+      defineChart({
+        marks: [
+          barX(
+            [
+              { category: 'Alpha', value: 12 },
+              { category: 'Beta', value: 18 },
+            ],
+            {
+              x: 'value',
+              y: 'category',
+              height: 30,
+            },
+          ),
+        ],
+        ...bandYAxes([0, 18], ['Alpha', 'Beta']),
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(bandHorizontal.scales.y.bandwidth).not.toBe(30)
+    expect(
+      flatten(bandHorizontal.nodes).filter((node) => node.kind === 'rect'),
+    ).toMatchObject([
+      { y: bandHorizontal.scales.y.map('Alpha') - 15, height: 30 },
+      { y: bandHorizontal.scales.y.map('Beta') - 15, height: 30 },
+    ])
+  })
+
+  it('applies explicit bar width and height before inset, maxThickness, stacking, and grouping', () => {
+    const verticalInset = createChartScene(
+      defineChart({
+        marks: [
+          barY([{ x: 5, y: 12 }], {
+            x: 'x',
+            y: 'y',
+            width: 120,
+            inset: 10,
+          }),
+        ],
+        ...linearAxes([0, 10], [0, 20]),
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(
+      flatten(verticalInset.nodes).find((node) => node.kind === 'rect'),
+    ).toMatchObject({
+      x: verticalInset.scales.x.map(5) - 50,
+      width: 100,
+      inset: 10,
+    })
+
+    const verticalCapped = createChartScene(
+      defineChart({
+        marks: [
+          barY([{ x: 5, y: 12 }], {
+            x: 'x',
+            y: 'y',
+            width: 120,
+            maxThickness: 40,
+          }),
+        ],
+        ...linearAxes([0, 10], [0, 20]),
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(
+      flatten(verticalCapped.nodes).find((node) => node.kind === 'rect'),
+    ).toMatchObject({
+      x: verticalCapped.scales.x.map(5) - 20,
+      width: 40,
+      inset: 40,
+      maxThickness: 40,
+    })
+
+    const horizontalInsetAndCap = createChartScene(
+      defineChart({
+        marks: [
+          barX([{ x: 12, y: 5 }], {
+            x: 'x',
+            y: 'y',
+            height: 120,
+            inset: 10,
+            maxThickness: 40,
+          }),
+        ],
+        ...linearAxes([0, 20], [0, 10]),
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(
+      flatten(horizontalInsetAndCap.nodes).find((node) => node.kind === 'rect'),
+    ).toMatchObject({
+      y: horizontalInsetAndCap.scales.y.map(5) - 20,
+      height: 40,
+      inset: 40,
+      maxThickness: 40,
+    })
+
+    const stackedVertical = createChartScene(
+      defineChart({
+        marks: [
+          barY(
+            [
+              { x: 5, series: 'A', value: 6 },
+              { x: 5, series: 'B', value: 4 },
+            ],
+            {
+              x: 'x',
+              y: 'value',
+              z: 'series',
+              width: 100,
+            },
+          ),
+        ],
+        ...linearAxes([0, 10], [0, 12]),
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(
+      flatten(stackedVertical.nodes).filter((node) => node.kind === 'rect'),
+    ).toMatchObject([
+      { x: stackedVertical.scales.x.map(5) - 50, width: 100 },
+      { x: stackedVertical.scales.x.map(5) - 50, width: 100 },
+    ])
+
+    const stackedHorizontal = createChartScene(
+      defineChart({
+        marks: [
+          barX(
+            [
+              { y: 5, series: 'A', value: 6 },
+              { y: 5, series: 'B', value: 4 },
+            ],
+            {
+              x: 'value',
+              y: 'y',
+              z: 'series',
+              height: 100,
+            },
+          ),
+        ],
+        ...linearAxes([0, 12], [0, 10]),
+      }),
+      { width: 480, height: 260 },
+    )
+    expect(
+      flatten(stackedHorizontal.nodes).filter((node) => node.kind === 'rect'),
+    ).toMatchObject([
+      { y: stackedHorizontal.scales.y.map(5) - 50, height: 100 },
+      { y: stackedHorizontal.scales.y.map(5) - 50, height: 100 },
+    ])
+
+    const groupedRows = [
+      { id: 'q', x: 5, series: 'Query', value: 12 },
+      { id: 'r', x: 5, series: 'Router', value: 8 },
+    ]
+    const groupedFlush = createChartScene(
+      defineChart({
+        marks: [
+          barY(groupedRows, {
+            x: 'x',
+            y: 'value',
+            z: 'series',
+            key: 'id',
+            width: 120,
+            layout: group({ padding: 0 }),
+          }),
+        ],
+        ...linearAxes([0, 10], [0, 15]),
+      }),
+      { width: 480, height: 260 },
+    )
+    const flushCenter = groupedFlush.scales.x.map(5)
+    expect(
+      flatten(groupedFlush.nodes).filter((node) => node.kind === 'rect'),
+    ).toMatchObject([
+      { x: flushCenter - 60, width: 60 },
+      { x: flushCenter, width: 60 },
+    ])
+    expect(groupedFlush.points.map((point) => point.x)).toEqual([
+      flushCenter - 30,
+      flushCenter + 30,
+    ])
+
+    const groupedDefault = createChartScene(
+      defineChart({
+        marks: [
+          barY(groupedRows, {
+            x: 'x',
+            y: 'value',
+            z: 'series',
+            key: 'id',
+            width: 120,
+            layout: group(),
+          }),
+        ],
+        ...linearAxes([0, 10], [0, 15]),
+      }),
+      { width: 480, height: 260 },
+    )
+    const defaultSubScale = scaleBand<string>()
+      .domain(['Query', 'Router'])
+      .padding(0.1)
+      .range([0, 120])
+    const defaultStart = groupedDefault.scales.x.map(5) - 60
+    const defaultSubWidth = defaultSubScale.bandwidth()
+    expect(
+      flatten(groupedDefault.nodes).filter((node) => node.kind === 'rect'),
+    ).toMatchObject([
+      {
+        x: defaultStart + (defaultSubScale('Query') ?? Number.NaN),
+        width: defaultSubWidth,
+      },
+      {
+        x: defaultStart + (defaultSubScale('Router') ?? Number.NaN),
+        width: defaultSubWidth,
+      },
+    ])
+    expect(groupedDefault.points.map((point) => point.x)).toEqual([
+      defaultStart +
+        (defaultSubScale('Query') ?? Number.NaN) +
+        defaultSubWidth / 2,
+      defaultStart +
+        (defaultSubScale('Router') ?? Number.NaN) +
+        defaultSubWidth / 2,
+    ])
+
+    const groupedHorizontalFlush = createChartScene(
+      defineChart({
+        marks: [
+          barX(
+            [
+              { id: 'q', y: 5, series: 'Query', value: 12 },
+              { id: 'r', y: 5, series: 'Router', value: 8 },
+            ],
+            {
+              x: 'value',
+              y: 'y',
+              z: 'series',
+              key: 'id',
+              height: 120,
+              layout: group({ padding: 0 }),
+            },
+          ),
+        ],
+        ...linearAxes([0, 15], [0, 10]),
+      }),
+      { width: 480, height: 260 },
+    )
+    const flushYCenter = groupedHorizontalFlush.scales.y.map(5)
+    expect(
+      flatten(groupedHorizontalFlush.nodes).filter(
+        (node) => node.kind === 'rect',
+      ),
+    ).toMatchObject([
+      { y: flushYCenter - 60, height: 60 },
+      { y: flushYCenter, height: 60 },
+    ])
+    expect(groupedHorizontalFlush.points.map((point) => point.y)).toEqual([
+      flushYCenter - 30,
+      flushYCenter + 30,
+    ])
+  })
+
+  it('clamps nonpositive explicit bar sizes to zero and falls back on nonfinite or omitted values', () => {
+    const renderBandBarY = (width: number | undefined) => {
+      const scene = createChartScene(
+        defineChart({
+          marks: [
+            barY([{ category: 'Alpha', value: 12 }], {
+              x: 'category',
+              y: 'value',
+              width,
+            }),
+          ],
+          ...bandXAxes(['Alpha'], [0, 12]),
+        }),
+        { width: 480, height: 260 },
+      )
+      const bar = flatten(scene.nodes).find((node) => node.kind === 'rect')
+      if (bar?.kind !== 'rect') throw new Error('Expected one bar')
+      return { bar, scene }
+    }
+
+    const renderLinearBarX = (height: number | undefined) => {
+      const scene = createChartScene(
+        defineChart({
+          marks: [
+            barX([{ x: 12, y: 5 }], {
+              x: 'x',
+              y: 'y',
+              height,
+            }),
+          ],
+          ...linearAxes([0, 12], [0, 10]),
+        }),
+        { width: 480, height: 260 },
+      )
+      const bar = flatten(scene.nodes).find((node) => node.kind === 'rect')
+      if (bar?.kind !== 'rect') throw new Error('Expected one bar')
+      return { bar, scene }
+    }
+
+    for (const value of [0, -20]) {
+      const vertical = renderBandBarY(value)
+      expect(vertical.bar).toMatchObject({
+        x: vertical.scene.scales.x.map('Alpha'),
+        width: 0,
+      })
+
+      const horizontal = renderLinearBarX(value)
+      expect(horizontal.bar).toMatchObject({
+        y: horizontal.scene.scales.y.map(5),
+        height: 0,
+      })
+    }
+
+    for (const value of [undefined, Number.NaN, Infinity, -Infinity]) {
+      const vertical = renderBandBarY(value)
+      expect(vertical.bar).toMatchObject({
+        x:
+          vertical.scene.scales.x.map('Alpha') -
+          vertical.scene.scales.x.bandwidth / 2,
+        width: expect.closeTo(vertical.scene.scales.x.bandwidth, 8),
+      })
+
+      const horizontal = renderLinearBarX(value)
+      expect(horizontal.bar).toMatchObject({
+        y: expect.closeTo(horizontal.scene.scales.y.map(5) - 24, 8),
+        height: 48,
       })
     }
   })
