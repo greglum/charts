@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { scaleBand, scaleLinear } from 'd3-scale'
 import { bandX } from './band'
 import { areaY } from './area'
-import { barY } from './bar'
+import { barX, barY } from './bar'
 import { crosshair } from './crosshair'
 import { dot } from './dot'
 import { whenFocused } from './focus-mark'
@@ -4844,6 +4844,1142 @@ describe('SVG motion', () => {
       frames.restore()
     },
   )
+})
+
+describe('animated scalar rect circular corner clamping', () => {
+  const makeRectScene = (
+    specs: readonly {
+      key: string
+      x: number
+      y: number
+      width: number
+      height: number
+      radius?: number
+      opacity?: number
+    }[],
+    options?: {
+      width?: number
+      height?: number
+      motion?: ChartMotionDefinition<any>
+    },
+  ) =>
+    createChartScene(
+      defineChart({
+        motion: options?.motion,
+        marks: [
+          createMark<never, number, number>(() => ({
+            id: 'rect-mark',
+            channels: {},
+            render: () => ({
+              nodes: [
+                {
+                  kind: 'group',
+                  key: 'rect-mark',
+                  className: 'ts-chart__rect',
+                  children: specs.map((spec) => ({
+                    kind: 'rect',
+                    key: spec.key,
+                    x: spec.x,
+                    y: spec.y,
+                    width: spec.width,
+                    height: spec.height,
+                    ...(spec.radius === undefined
+                      ? {}
+                      : { radius: spec.radius }),
+                    ...(spec.opacity === undefined
+                      ? {}
+                      : { style: { opacity: spec.opacity } }),
+                  })),
+                },
+              ],
+              points: [],
+            }),
+          })),
+        ],
+        scales: {
+          x: { scale: scaleLinear().domain([0, 100]) },
+          y: { scale: scaleLinear().domain([0, 100]) },
+        },
+        guides: false,
+        margin: 0,
+      }),
+      { width: options?.width ?? 200, height: options?.height ?? 200 },
+    )
+
+  it('clamps initial barY and barX entrances including delayed bars and restores exact static rx', () => {
+    const verticalData = [
+      { id: 'a', category: 'A', value: 40 },
+      { id: 'b', category: 'B', value: 80 },
+    ]
+    const verticalScene = createChartScene(
+      defineChart({
+        marks: [
+          barY(verticalData, {
+            x: 'category',
+            y: 'value',
+            key: 'id',
+            radius: 8,
+          }),
+        ],
+        scales: {
+          x: { scale: scaleBand().domain(['A', 'B']) },
+          y: { scale: scaleLinear().domain([0, 100]) },
+        },
+        guides: false,
+        margin: 0,
+      }),
+      { width: 200, height: 100 },
+    )
+    const container = document.createElement('div')
+    const frames = installManagedFrames()
+    const surface = motion({
+      transition: { type: 'tween', duration: 100, easing: 'linear' },
+    }).mount(container, () => {})
+    try {
+      surface.render(verticalScene, { ariaLabel: 'Rounded vertical bars' })
+      const bars = [...container.querySelectorAll('g.ts-chart__bar-y > rect')]
+      expect(bars).toHaveLength(2)
+      // Setup before frame 0: both immediate and delayed bars start with rx="0".
+      expect(bars[0]!.getAttribute('height')).toBe('0')
+      expect(bars[0]!.getAttribute('rx')).toBe('0')
+      expect(bars[1]!.getAttribute('height')).toBe('0')
+      expect(bars[1]!.getAttribute('rx')).toBe('0')
+
+      // At t=10ms, bar 0 has height=4 (rx=2), bar 1 is still delayed (delay=20ms, height=0, rx=0).
+      frames.run(10)
+      expect(Number(bars[0]!.getAttribute('height'))).toBeCloseTo(4)
+      expect(bars[0]!.getAttribute('rx')).toBe('2')
+      expect(bars[1]!.getAttribute('height')).toBe('0')
+      expect(bars[1]!.getAttribute('rx')).toBe('0')
+
+      // At t=25ms, bar 0 has height=10 (rx=5), bar 1 has elapsed 5ms (height=4, rx=2).
+      frames.run(25)
+      expect(bars[0]!.getAttribute('rx')).toBe('5')
+      expect(bars[1]!.getAttribute('rx')).toBe('2')
+
+      // At t=50ms, both exceed 16px height and reach authored radius 8.
+      frames.run(50)
+      expect(bars[0]!.getAttribute('rx')).toBe('8')
+      expect(bars[1]!.getAttribute('rx')).toBe('8')
+
+      // Finish restores static attributes and clears motion role.
+      frames.run(120)
+      expect(bars[0]!.getAttribute('rx')).toBe('8')
+      expect(bars[1]!.getAttribute('rx')).toBe('8')
+      expect(bars[0]!.hasAttribute('data-ts-motion-role')).toBe(false)
+      expect(bars[1]!.hasAttribute('data-ts-motion-role')).toBe(false)
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+
+    const horizontalScene = createChartScene(
+      defineChart({
+        marks: [
+          barX(verticalData, {
+            x: 'value',
+            y: 'category',
+            key: 'id',
+            radius: 8,
+          }),
+        ],
+        scales: {
+          x: { scale: scaleLinear().domain([0, 100]) },
+          y: { scale: scaleBand().domain(['A', 'B']) },
+        },
+        guides: false,
+        margin: 0,
+      }),
+      { width: 100, height: 200 },
+    )
+    const hContainer = document.createElement('div')
+    const hFrames = installManagedFrames()
+    const hSurface = motion({
+      transition: { type: 'tween', duration: 100, easing: 'linear' },
+    }).mount(hContainer, () => {})
+    try {
+      hSurface.render(horizontalScene, { ariaLabel: 'Rounded horizontal bars' })
+      const bars = [...hContainer.querySelectorAll('g.ts-chart__bar-x > rect')]
+      expect(bars).toHaveLength(2)
+      expect(bars[0]!.getAttribute('width')).toBe('0')
+      expect(bars[0]!.getAttribute('rx')).toBe('0')
+      expect(bars[1]!.getAttribute('width')).toBe('0')
+      expect(bars[1]!.getAttribute('rx')).toBe('0')
+
+      hFrames.run(10)
+      expect(bars[0]!.getAttribute('rx')).toBe('2')
+      expect(bars[1]!.getAttribute('rx')).toBe('0')
+
+      hFrames.run(50)
+      expect(bars[0]!.getAttribute('rx')).toBe('8')
+      expect(bars[1]!.getAttribute('rx')).toBe('8')
+
+      hFrames.run(120)
+      expect(bars[0]!.getAttribute('rx')).toBe('8')
+      expect(bars[1]!.getAttribute('rx')).toBe('8')
+    } finally {
+      hSurface.destroy()
+      hFrames.restore()
+    }
+  })
+
+  it('clamps newly inserted keyed barY and barX bars during update-pass entrances', () => {
+    const makeBarY = (
+      data: { id: string; category: string; value: number }[],
+    ) =>
+      createChartScene(
+        defineChart({
+          marks: [
+            barY(data, {
+              x: 'category',
+              y: 'value',
+              key: 'id',
+              radius: 8,
+            }),
+          ],
+          scales: {
+            x: { scale: scaleBand().domain(['A', 'B']) },
+            y: { scale: scaleLinear().domain([0, 100]) },
+          },
+          guides: false,
+          margin: 0,
+        }),
+        { width: 200, height: 100 },
+      )
+    const container = document.createElement('div')
+    const frames = installManagedFrames()
+    const surface = motion({
+      initial: false,
+      transition: { type: 'tween', duration: 100, easing: 'linear' },
+    }).mount(container, () => {})
+    try {
+      surface.render(makeBarY([{ id: 'a', category: 'A', value: 40 }]), {
+        ariaLabel: 'Dynamic vertical bars',
+      })
+      surface.render(
+        makeBarY([
+          { id: 'a', category: 'A', value: 40 },
+          { id: 'b', category: 'B', value: 40 },
+        ]),
+        { ariaLabel: 'Dynamic vertical bars' },
+      )
+      const inserted = container.querySelector<SVGRectElement>(
+        'g.ts-chart__bar-y > rect[data-ts-key$=":b"]',
+      )
+      expect(inserted?.getAttribute('height')).toBe('0')
+      expect(inserted?.getAttribute('rx')).toBe('0')
+
+      // Inserted datum at index 1 has delay=20ms.
+      frames.run(10)
+      expect(inserted?.getAttribute('rx')).toBe('0')
+      frames.run(30)
+      expect(inserted?.getAttribute('rx')).toBe('2')
+      frames.run(70)
+      expect(inserted?.getAttribute('rx')).toBe('8')
+      frames.run(120)
+      expect(inserted?.getAttribute('rx')).toBe('8')
+      expect(inserted?.hasAttribute('data-ts-motion-role')).toBe(false)
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+
+    const makeBarX = (
+      data: { id: string; category: string; value: number }[],
+    ) =>
+      createChartScene(
+        defineChart({
+          marks: [
+            barX(data, {
+              x: 'value',
+              y: 'category',
+              key: 'id',
+              radius: 8,
+            }),
+          ],
+          scales: {
+            x: { scale: scaleLinear().domain([0, 100]) },
+            y: { scale: scaleBand().domain(['A', 'B']) },
+          },
+          guides: false,
+          margin: 0,
+        }),
+        { width: 100, height: 200 },
+      )
+    const hContainer = document.createElement('div')
+    const hFrames = installManagedFrames()
+    const hSurface = motion({
+      initial: false,
+      transition: { type: 'tween', duration: 100, easing: 'linear' },
+    }).mount(hContainer, () => {})
+    try {
+      hSurface.render(makeBarX([{ id: 'a', category: 'A', value: 40 }]), {
+        ariaLabel: 'Dynamic horizontal bars',
+      })
+      hSurface.render(
+        makeBarX([
+          { id: 'a', category: 'A', value: 40 },
+          { id: 'b', category: 'B', value: 40 },
+        ]),
+        { ariaLabel: 'Dynamic horizontal bars' },
+      )
+      const inserted = hContainer.querySelector<SVGRectElement>(
+        'g.ts-chart__bar-x > rect[data-ts-key$=":b"]',
+      )
+      expect(inserted?.getAttribute('width')).toBe('0')
+      expect(inserted?.getAttribute('rx')).toBe('0')
+
+      hFrames.run(30)
+      expect(inserted?.getAttribute('rx')).toBe('2')
+      hFrames.run(120)
+      expect(inserted?.getAttribute('rx')).toBe('8')
+    } finally {
+      hSurface.destroy()
+      hFrames.restore()
+    }
+  })
+
+  it('clamps rx across narrow-to-wide, wide-to-narrow, zero-to-tall, and aspect-swap updates', () => {
+    const runTransition = (
+      from: { width: number; height: number; radius: number },
+      to: { width: number; height: number; radius: number },
+      sampleTimes: readonly number[],
+    ) => {
+      const container = document.createElement('div')
+      const frames = installManagedFrames()
+      const surface = motion({
+        initial: false,
+        transition: { type: 'tween', duration: 100, easing: 'linear' },
+      }).mount(container, () => {})
+      try {
+        surface.render(makeRectScene([{ key: 'r', x: 0, y: 0, ...from }]), {
+          ariaLabel: 'Rect transition',
+        })
+        surface.render(makeRectScene([{ key: 'r', x: 0, y: 0, ...to }]), {
+          ariaLabel: 'Rect transition',
+        })
+        const rect = container.querySelector('rect[data-ts-key="r"]')!
+        const values = [rect.getAttribute('rx')]
+        for (const time of sampleTimes) {
+          frames.run(time)
+          values.push(rect.getAttribute('rx'))
+        }
+        return values
+      } finally {
+        surface.destroy()
+        frames.restore()
+      }
+    }
+
+    // Narrow-to-wide: width 4 -> 20, height 40, radius 8
+    expect(
+      runTransition(
+        { width: 4, height: 40, radius: 8 },
+        { width: 20, height: 40, radius: 8 },
+        [25, 50, 75, 100],
+      ),
+    ).toEqual(['2', '4', '6', '8', '8'])
+
+    // Wide-to-narrow: width 100 -> 4, height 40, radius 8
+    expect(
+      runTransition(
+        { width: 100, height: 40, radius: 8 },
+        { width: 4, height: 40, radius: 8 },
+        [50, 90, 95, 100],
+      ),
+    ).toEqual(['8', '8', '6.8', '4.4', '2'])
+
+    // Zero-to-tall: height 0 -> 40, width 20, radius 6
+    expect(
+      runTransition(
+        { width: 20, height: 0, radius: 6 },
+        { width: 20, height: 40, radius: 6 },
+        [10, 50, 100],
+      ),
+    ).toEqual(['0', '2', '6', '6'])
+
+    // Cross-axis aspect swap: (4, 40) -> (40, 4) with radius 8
+    // Both endpoints have static rx="2", but midpoint (22, 22) must reach rx="8".
+    expect(
+      runTransition(
+        { width: 4, height: 40, radius: 8 },
+        { width: 40, height: 4, radius: 8 },
+        [50, 100],
+      ),
+    ).toEqual(['2', '8', '2'])
+  })
+
+  it('clamps rx during spring overshoot on updates and short-bar entrances', () => {
+    const springTransition = {
+      type: 'spring' as const,
+      stiffness: 300,
+      damping: 8,
+    }
+
+    // Update overshoot below 2 * radius when both endpoints render rx="6".
+    const container = document.createElement('div')
+    const frames = installManagedFrames()
+    const surface = motion({
+      initial: false,
+      transition: springTransition,
+    }).mount(container, () => {})
+    try {
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 6 },
+        ]),
+        { ariaLabel: 'Spring update overshoot' },
+      )
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 14, radius: 6 },
+        ]),
+        { ariaLabel: 'Spring update overshoot' },
+      )
+      const rect = container.querySelector('rect[data-ts-key="r"]')!
+      let sawOvershootBelow12 = false
+      for (let time = 16; frames.pending() > 0 && time <= 3_000; time += 16) {
+        frames.run(time)
+        const height = Number(rect.getAttribute('height'))
+        const rx = Number(rect.getAttribute('rx'))
+        expect(rx).toBeLessThanOrEqual(
+          Math.max(0, Math.min(6, 20, height / 2)) + 1e-3,
+        )
+        if (height < 12) {
+          sawOvershootBelow12 = true
+          expect(rx).toBeLessThan(6)
+        }
+      }
+      expect(sawOvershootBelow12).toBe(true)
+      expect(rect.getAttribute('rx')).toBe('6')
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+
+    // Spring entrance overshoot on a short bar (targetHeight: 6, radius: 8 -> static rx="3").
+    const shortBarScene = createChartScene(
+      defineChart({
+        marks: [
+          barY([{ id: 'short', category: 'A', value: 6 }], {
+            x: 'category',
+            y: 'value',
+            key: 'id',
+            radius: 8,
+          }),
+        ],
+        scales: {
+          x: { scale: scaleBand().domain(['A']) },
+          y: { scale: scaleLinear().domain([0, 200]) },
+        },
+        guides: false,
+        margin: 0,
+      }),
+      { width: 100, height: 200 },
+    )
+    const bContainer = document.createElement('div')
+    const bFrames = installManagedFrames()
+    const bSurface = motion({
+      transition: springTransition,
+    }).mount(bContainer, () => {})
+    try {
+      bSurface.render(shortBarScene, { ariaLabel: 'Short bar spring entrance' })
+      const bar = bContainer.querySelector('g.ts-chart__bar-y > rect')!
+      expect(bar.getAttribute('rx')).toBe('0')
+      let sawOvershootAbove3 = false
+      for (let time = 16; bFrames.pending() > 0 && time <= 3_000; time += 16) {
+        bFrames.run(time)
+        const height = Number(bar.getAttribute('height'))
+        const rx = Number(bar.getAttribute('rx'))
+        expect(rx).toBeCloseTo(Math.max(0, Math.min(8, height / 2)), 2)
+        if (height > 6.5) {
+          sawOvershootAbove3 = true
+          expect(rx).toBeGreaterThan(3)
+        }
+      }
+      expect(sawOvershootAbove3).toBe(true)
+      expect(bar.getAttribute('rx')).toBe('3')
+    } finally {
+      bSurface.destroy()
+      bFrames.restore()
+    }
+  })
+
+  it('handles radius addition, removal, explicit zero, and omitted radius cleanly', () => {
+    const container = document.createElement('div')
+    const frames = installManagedFrames()
+    const surface = motion({
+      initial: false,
+      transition: { type: 'tween', duration: 100, easing: 'linear' },
+    }).mount(container, () => {})
+    try {
+      // Added on update to a previously unrounded small rect: no elliptical frame-0 flash.
+      surface.render(
+        makeRectScene([{ key: 'r', x: 0, y: 0, width: 4, height: 40 }]),
+        { ariaLabel: 'Add radius' },
+      )
+      const rect = container.querySelector('rect[data-ts-key="r"]')!
+      expect(rect.hasAttribute('rx')).toBe(false)
+
+      surface.render(
+        makeRectScene(
+          [{ key: 'r', x: 0, y: 0, width: 20, height: 40, radius: 8 }],
+          {
+            motion: {
+              delay: 50,
+              transition: { type: 'tween', duration: 100, easing: 'linear' },
+            },
+          },
+        ),
+        { ariaLabel: 'Add radius' },
+      )
+      // Synchronously clamped before frame 0 and throughout delay.
+      expect(rect.getAttribute('rx')).toBe('2')
+      frames.run(25)
+      expect(rect.getAttribute('rx')).toBe('2')
+      frames.run(100)
+      expect(rect.getAttribute('rx')).toBe('6')
+      frames.run(150)
+      expect(rect.getAttribute('rx')).toBe('8')
+
+      // Removed on update: removed immediately and never recreated on later frames.
+      surface.render(
+        makeRectScene([{ key: 'r', x: 0, y: 0, width: 10, height: 40 }]),
+        { ariaLabel: 'Remove radius' },
+      )
+      expect(rect.hasAttribute('rx')).toBe(false)
+      frames.run(200)
+      expect(rect.hasAttribute('rx')).toBe(false)
+      frames.run(250)
+      expect(rect.hasAttribute('rx')).toBe(false)
+
+      // Omitted radius stays absent across geometry updates.
+      surface.render(
+        makeRectScene([{ key: 'r', x: 0, y: 0, width: 30, height: 40 }]),
+        { ariaLabel: 'Stay unrounded' },
+      )
+      expect(rect.hasAttribute('rx')).toBe(false)
+      frames.run(300)
+      expect(rect.hasAttribute('rx')).toBe(false)
+      frames.run(350)
+      expect(rect.hasAttribute('rx')).toBe(false)
+
+      // Explicit radius: 0 preserves rx="0" across updates.
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 4, height: 40, radius: 0 },
+        ]),
+        { ariaLabel: 'Explicit zero' },
+      )
+      expect(rect.getAttribute('rx')).toBe('0')
+      frames.run(400)
+      expect(rect.getAttribute('rx')).toBe('0')
+      frames.run(450)
+      expect(rect.getAttribute('rx')).toBe('0')
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+  })
+
+  it('retargets an interrupted bar entrance without creating a bogus rx tween', () => {
+    const makeBar = (value: number) =>
+      createChartScene(
+        defineChart({
+          marks: [
+            barY([{ id: 'a', category: 'A', value }], {
+              x: 'category',
+              y: 'value',
+              key: 'id',
+              radius: 8,
+            }),
+          ],
+          scales: {
+            x: { scale: scaleBand().domain(['A']) },
+            y: { scale: scaleLinear().domain([0, 100]) },
+          },
+          guides: false,
+          margin: 0,
+        }),
+        { width: 100, height: 200 },
+      )
+    const container = document.createElement('div')
+    const frames = installManagedFrames()
+    const surface = motion({
+      transition: { type: 'tween', duration: 100, easing: 'linear' },
+    }).mount(container, () => {})
+    try {
+      surface.render(makeBar(100), { ariaLabel: 'Interrupted entrance' })
+      const bar = container.querySelector('g.ts-chart__bar-y > rect')!
+      // At t=4ms, height = 8, rx = 4.
+      frames.run(4)
+      expect(bar.getAttribute('height')).toBe('8')
+      expect(bar.getAttribute('rx')).toBe('4')
+
+      // Retarget to height 80 while authored radius remains 8.
+      surface.render(makeBar(40), { ariaLabel: 'Interrupted entrance' })
+      expect(bar.getAttribute('rx')).toBe('4')
+
+      // 5% of (8 -> 80) is height=11.6; clamped rx must be 5.8 (NOT a bogus 4 -> 8 tween of 4.2).
+      frames.run(9)
+      expect(Number(bar.getAttribute('height'))).toBeCloseTo(11.6)
+      expect(bar.getAttribute('rx')).toBe('5.8')
+
+      // 20% of (8 -> 80) is height=22.4; rx reaches authored 8.
+      frames.run(24)
+      expect(bar.getAttribute('rx')).toBe('8')
+
+      frames.run(104)
+      expect(bar.getAttribute('rx')).toBe('8')
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+  })
+
+  it('preserves live authored value and spring velocity when a changing-radius spring is interrupted', () => {
+    const springTransition = {
+      type: 'spring' as const,
+      stiffness: 200,
+      damping: 18,
+    }
+    const container = document.createElement('div')
+    const frames = installManagedFrames()
+    const surface = motion({
+      initial: false,
+      transition: springTransition,
+    }).mount(container, () => {})
+    try {
+      // 1. Retarget to a new target (reversing direction): positive velocity must carry rx upward first.
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 2 },
+        ]),
+        { ariaLabel: 'Interrupted radius spring' },
+      )
+      const rect = container.querySelector('rect[data-ts-key="r"]')!
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 10 },
+        ]),
+        { ariaLabel: 'Interrupted radius spring' },
+      )
+      frames.run(48)
+      const midValue = Number(rect.getAttribute('rx'))
+      expect(midValue).toBeGreaterThan(2.5)
+      expect(midValue).toBeLessThan(9)
+
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 2 },
+        ]),
+        { ariaLabel: 'Interrupted radius spring' },
+      )
+      frames.run(64)
+      // Velocity continuity carries rx higher on the next frame before reversing back to 2.
+      expect(Number(rect.getAttribute('rx'))).toBeGreaterThan(midValue)
+      for (let time = 80; frames.pending() > 0 && time <= 3_000; time += 16) {
+        frames.run(time)
+      }
+      expect(rect.getAttribute('rx')).toBe('2')
+
+      // 2. Retarget to the SAME target 10 mid-flight: must keep animating smoothly rather than stopping.
+      frames.setTime(0)
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 10 },
+        ]),
+        { ariaLabel: 'Same target retarget' },
+      )
+      frames.run(48)
+      const beforeSameTarget = Number(rect.getAttribute('rx'))
+      expect(beforeSameTarget).toBeGreaterThan(2.5)
+      expect(beforeSameTarget).toBeLessThan(9)
+
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 10 },
+        ]),
+        { ariaLabel: 'Same target retarget' },
+      )
+      expect(frames.pending()).toBeGreaterThan(0)
+      frames.run(64)
+      const afterSameTarget = Number(rect.getAttribute('rx'))
+      expect(afterSameTarget).toBeGreaterThan(beforeSameTarget)
+      expect(afterSameTarget).toBeLessThan(10)
+      for (let time = 80; frames.pending() > 0 && time <= 3_000; time += 16) {
+        frames.run(time)
+      }
+      expect(rect.getAttribute('rx')).toBe('10')
+
+      // 3. No-op skip when both authored radii clamp to the same static edge limit.
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 4, height: 40, radius: 6 },
+        ]),
+        { ariaLabel: 'Narrow setup' },
+      )
+      for (
+        let time = 3_016;
+        frames.pending() > 0 && time <= 6_000;
+        time += 16
+      ) {
+        frames.run(time)
+      }
+      expect(rect.getAttribute('rx')).toBe('2')
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 4, height: 40, radius: 10 },
+        ]),
+        { ariaLabel: 'Same clamped skip' },
+      )
+      expect(frames.pending()).toBe(0)
+      expect(rect.getAttribute('rx')).toBe('2')
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+  })
+
+  it('invalidates live radius state on resize and reduced-motion snaps so stale momentum cannot resurrect', () => {
+    const springTransition = {
+      type: 'spring' as const,
+      stiffness: 200,
+      damping: 18,
+    }
+
+    // 1. Resize snap invalidation
+    const container = document.createElement('div')
+    const frames = installManagedFrames()
+    const surface = motion({
+      initial: false,
+      resize: false,
+      transition: springTransition,
+    }).mount(container, () => {})
+    try {
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 2 },
+        ]),
+        { ariaLabel: 'Resize snap invalidation' },
+      )
+      const rect = container.querySelector('rect[data-ts-key="r"]')!
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 10 },
+        ]),
+        { ariaLabel: 'Resize snap invalidation' },
+      )
+      frames.run(48)
+      expect(Number(rect.getAttribute('rx'))).toBeGreaterThan(2.5)
+
+      // Resize snaps immediately to radius 2 and clears live motion state.
+      surface.render(
+        makeRectScene(
+          [{ key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 2 }],
+          { width: 240, height: 200 },
+        ),
+        { ariaLabel: 'Resize snap invalidation' },
+      )
+      expect(rect.getAttribute('rx')).toBe('2')
+      expect(frames.pending()).toBe(0)
+
+      // Subsequent animated geometry update with radius 2 must NOT resurrect stale radius/velocity.
+      surface.render(
+        makeRectScene(
+          [{ key: 'r', x: 0, y: 0, width: 60, height: 40, radius: 2 }],
+          { width: 240, height: 200 },
+        ),
+        { ariaLabel: 'Resize snap invalidation' },
+      )
+      frames.run(64)
+      expect(rect.getAttribute('rx')).toBe('2')
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+
+    // 2. Reduced-motion snap invalidation
+    let reduced = false
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: reduced && query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }) as MediaQueryList) as typeof window.matchMedia
+    const rContainer = document.createElement('div')
+    const rFrames = installManagedFrames()
+    const rSurface = motion({
+      initial: false,
+      transition: springTransition,
+    }).mount(rContainer, () => {})
+    try {
+      rSurface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 2 },
+        ]),
+        { ariaLabel: 'Reduced snap invalidation' },
+      )
+      const rect = rContainer.querySelector('rect[data-ts-key="r"]')!
+      rSurface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 10 },
+        ]),
+        { ariaLabel: 'Reduced snap invalidation' },
+      )
+      rFrames.run(48)
+      expect(Number(rect.getAttribute('rx'))).toBeGreaterThan(2.5)
+
+      reduced = true
+      rSurface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 40, height: 40, radius: 2 },
+        ]),
+        { ariaLabel: 'Reduced snap invalidation' },
+      )
+      expect(rect.getAttribute('rx')).toBe('2')
+      expect(rFrames.pending()).toBe(0)
+
+      reduced = false
+      rSurface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 60, height: 40, radius: 2 },
+        ]),
+        { ariaLabel: 'Reduced snap invalidation' },
+      )
+      rFrames.run(64)
+      expect(rect.getAttribute('rx')).toBe('2')
+    } finally {
+      rSurface.destroy()
+      rFrames.restore()
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('snaps rx alongside width and height on pointRollingSnap updates', () => {
+    const firstRows = [
+      { id: 'a', time: 0, value: 20 },
+      { id: 'b', time: 1, value: 40 },
+      { id: 'c', time: 2, value: 30 },
+      { id: 'd', time: 3, value: 60 },
+    ]
+    const nextRows = [
+      firstRows[1]!,
+      firstRows[2]!,
+      firstRows[3]!,
+      { id: 'e', time: 4, value: 70 },
+    ]
+    const makeRollingScene = (
+      data: typeof firstRows,
+      xDomain: [number, number],
+      yDomain: [number, number],
+      rectWidth: number,
+      rectRadius: number,
+    ) => {
+      const base = createChartScene(
+        defineChart({
+          motion: {
+            path: { update: 'rolling', x: 'shift' },
+            transition: { type: 'tween', duration: 100, easing: 'linear' },
+          },
+          marks: [
+            lineY(data, {
+              id: 'stream',
+              x: 'time',
+              y: 'value',
+              key: 'id',
+              points: true,
+            }),
+          ],
+          scales: {
+            x: { scale: scaleLinear().domain(xDomain) },
+            y: { scale: scaleLinear().domain(yDomain) },
+          },
+          guides: false,
+          clip: true,
+        }),
+        { width: 300, height: 200 },
+      )
+      const retainedPoint = base.points.find((point) => point.datum.id === 'd')!
+      const marksGroup = base.nodes.find(
+        (node) => node.kind === 'group' && node.key === 'marks',
+      )
+      if (marksGroup?.kind !== 'group') throw new Error('Expected marks group')
+      const rectNode: SceneNode = {
+        kind: 'group',
+        key: 'stream-rects',
+        className: 'ts-chart__rect',
+        children: [
+          {
+            kind: 'rect',
+            key: retainedPoint.key,
+            x: retainedPoint.x,
+            y: retainedPoint.y,
+            width: rectWidth,
+            height: 40,
+            radius: rectRadius,
+          },
+        ],
+      }
+      const nextScene: ChartScene = {
+        ...base,
+        nodes: base.nodes.map((node) =>
+          node === marksGroup
+            ? { ...marksGroup, children: [...marksGroup.children, rectNode] }
+            : node,
+        ),
+      }
+      const source = (base as ChartScene & { [chartSceneSource]?: unknown })[
+        chartSceneSource
+      ]
+      if (source) {
+        ;(nextScene as ChartScene & { [chartSceneSource]?: unknown })[
+          chartSceneSource
+        ] = source
+      }
+      return { scene: nextScene, key: retainedPoint.key }
+    }
+
+    const first = makeRollingScene(firstRows, [1, 3], [0, 100], 4, 8)
+    const next = makeRollingScene(nextRows, [2, 4], [20, 80], 20, 8)
+    const container = document.createElement('div')
+    const surface = motion({ initial: false }).mount(container, () => {})
+    surface.render(first.scene, { ariaLabel: 'Rolling snap rect' })
+    const frames = installFrames()
+    try {
+      surface.render(next.scene, { ariaLabel: 'Rolling snap rect' })
+      const rect = container.querySelector<SVGRectElement>(
+        `g.ts-chart__rect > rect[data-ts-key="${next.key}"]`,
+      )
+      expect(frames.request).not.toHaveBeenCalled()
+      expect(rect?.getAttribute('width')).toBe('20')
+      expect(rect?.getAttribute('rx')).toBe('8')
+    } finally {
+      surface.destroy()
+      frames.restore()
+    }
+  })
+
+  it('restores exact 2-decimal static SVG rx on finish and preserves painted geometry on cancel', () => {
+    // 5.71 / 2 = 2.855 -> static SVG number() rounds to 2 decimals ("2.86").
+    const container = document.createElement('div')
+    const frames = installManagedFrames()
+    const surface = motion({
+      initial: false,
+      transition: { type: 'tween', duration: 100, easing: 'linear' },
+    }).mount(container, () => {})
+    try {
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 20, height: 40, radius: 8 },
+        ]),
+        { ariaLabel: 'Exact precision' },
+      )
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 5.71, height: 40, radius: 8 },
+        ]),
+        { ariaLabel: 'Exact precision' },
+      )
+      const rect = container.querySelector('rect[data-ts-key="r"]')!
+      frames.run(100)
+      expect(rect.getAttribute('rx')).toBe('2.86')
+      expect(rect.hasAttribute('data-ts-motion-role')).toBe(false)
+
+      // Cancel mid-flight preserves painted clamped geometry and removes motion role.
+      surface.render(
+        makeRectScene([
+          { key: 'r', x: 0, y: 0, width: 25.71, height: 40, radius: 8 },
+        ]),
+        { ariaLabel: 'Cancel preserves painted' },
+      )
+      frames.run(125)
+      const paintedWidth = rect.getAttribute('width')
+      const paintedRx = rect.getAttribute('rx')
+      expect(Number(paintedWidth)).toBeCloseTo(10.71)
+      expect(paintedRx).toBe('5.355')
+      expect(rect.getAttribute('data-ts-motion-role')).toBe('rect')
+
+      surface.destroy()
+      expect(rect.getAttribute('width')).toBe(paintedWidth)
+      expect(rect.getAttribute('rx')).toBe(paintedRx)
+      expect(rect.hasAttribute('data-ts-motion-role')).toBe(false)
+    } finally {
+      frames.restore()
+    }
+  })
+
+  it('preserves a settled focus-state radius across a data refresh update', () => {
+    const frames = installManagedFrames()
+    try {
+      const container = document.createElement('div')
+      const surface = motion({
+        initial: false,
+        transition: { type: 'tween', duration: 100, easing: 'linear' },
+      }).mount(container, () => {})
+
+      const makeScene = (value: number) =>
+        createChartScene(
+          defineChart({
+            marks: [
+              barY([{ id: 'a', category: 'A', value }], {
+                x: 'category',
+                y: 'value',
+                key: 'id',
+                radius: 2,
+                states: [
+                  {
+                    when: { focus: 'primary' },
+                    style: { radius: 10 },
+                    transition: {
+                      type: 'tween',
+                      duration: 100,
+                      easing: 'linear',
+                    },
+                  },
+                ],
+              }),
+            ],
+            scales: {
+              x: { scale: scaleBand().domain(['A']) },
+              y: { scale: scaleLinear().domain([0, 100]) },
+            },
+            guides: false,
+            margin: 0,
+          }),
+          { width: 40, height: 100 },
+        )
+
+      const firstScene = makeScene(40)
+      surface.render(firstScene, { ariaLabel: 'Focused bar refresh' })
+      const point = firstScene.points[0]!
+      surface.paintFocus({
+        primary: point,
+        group: [point],
+        source: 'pointer',
+        pinned: false,
+      })
+      frames.run(0)
+      frames.run(100)
+
+      const rect = container.querySelector('g.ts-chart__bar-y > rect')!
+      expect(rect.getAttribute('rx')).toBe('10')
+
+      surface.render(makeScene(60), { ariaLabel: 'Focused bar refresh' })
+      expect(rect.getAttribute('rx')).toBe('10')
+
+      frames.run(100)
+      expect(rect.getAttribute('rx')).toBe('10')
+
+      frames.run(150)
+      expect(Number(rect.getAttribute('height'))).toBeCloseTo(50)
+      expect(Number(rect.getAttribute('rx'))).toBeCloseTo(6)
+
+      frames.run(200)
+      expect(rect.getAttribute('height')).toBe('60')
+      expect(rect.getAttribute('rx')).toBe('2')
+
+      surface.destroy()
+    } finally {
+      frames.restore()
+    }
+  })
+
+  it('resolves authored rect radius within the owning mark subtree when child keys collide', () => {
+    const frames = installManagedFrames()
+    try {
+      const container = document.createElement('div')
+      const surface = motion({
+        initial: false,
+        transition: { type: 'tween', duration: 100, easing: 'linear' },
+      }).mount(container, () => {})
+
+      const makeSubtreeRectMark = (
+        id: string,
+        x: number,
+        height: number,
+        radius: number,
+      ) =>
+        createMark(() => ({
+          id,
+          channels: {},
+          render() {
+            return {
+              nodes: [
+                {
+                  kind: 'group',
+                  key: id,
+                  children: [
+                    {
+                      kind: 'rect',
+                      key: 'same',
+                      x,
+                      y: 0,
+                      width: 40,
+                      height,
+                      radius,
+                    },
+                  ],
+                },
+              ],
+              points: [],
+            }
+          },
+        }))
+
+      const makeScene = (height: number) =>
+        createChartScene(
+          defineChart({
+            marks: [
+              makeSubtreeRectMark('mark-a', 0, height, 2),
+              makeSubtreeRectMark('mark-b', 50, height, 10),
+            ],
+            scales: {
+              x: { scale: scaleLinear().domain([0, 120]) },
+              y: { scale: scaleLinear().domain([0, 100]) },
+            },
+            guides: false,
+            margin: 0,
+          }),
+          { width: 120, height: 100 },
+        )
+
+      surface.render(makeScene(40), { ariaLabel: 'Subtree radius isolation' })
+      const firstRect = container.querySelector(
+        'g[data-ts-key="mark-a"] > rect[data-ts-key="same"]',
+      )!
+      const secondRect = container.querySelector(
+        'g[data-ts-key="mark-b"] > rect[data-ts-key="same"]',
+      )!
+      expect(firstRect.getAttribute('rx')).toBe('2')
+      expect(secondRect.getAttribute('rx')).toBe('10')
+
+      surface.render(makeScene(60), { ariaLabel: 'Subtree radius isolation' })
+      expect(firstRect.getAttribute('rx')).toBe('2')
+      expect(secondRect.getAttribute('rx')).toBe('10')
+
+      frames.run(0)
+      frames.run(50)
+      expect(Number(firstRect.getAttribute('height'))).toBeCloseTo(50)
+      expect(Number(secondRect.getAttribute('height'))).toBeCloseTo(50)
+      expect(firstRect.getAttribute('rx')).toBe('2')
+      expect(secondRect.getAttribute('rx')).toBe('10')
+
+      frames.run(100)
+      expect(firstRect.getAttribute('rx')).toBe('2')
+      expect(secondRect.getAttribute('rx')).toBe('10')
+
+      surface.destroy()
+    } finally {
+      frames.restore()
+    }
+  })
 })
 
 function installFrames() {
